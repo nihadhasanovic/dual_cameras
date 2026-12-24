@@ -66,6 +66,28 @@ internal fun coverCrop(pictureAspectRatio: Float, frameAspectRatio: Float): Crop
         Crop(frameAspectRatio / pictureAspectRatio, 1f)
     }
 
+/** A point, as fractions of a width and a height. */
+internal data class Point(val x: Float, val y: Float)
+
+/**
+ * Where a point of the upright picture lies on the sensor, which is turned by [sensorOrientation]
+ * degrees. The picture of the front camera is [isMirrored].
+ */
+internal fun sensorPointOf(
+    x: Float,
+    y: Float,
+    sensorOrientation: Int,
+    isMirrored: Boolean,
+): Point {
+    val fromLeft = if (isMirrored) 1 - x else x
+    return when (sensorOrientation) {
+        90 -> Point(y, 1 - fromLeft)
+        180 -> Point(1 - fromLeft, 1 - y)
+        270 -> Point(1 - y, fromLeft)
+        else -> Point(fromLeft, y)
+    }
+}
+
 /**
  * Gives the frames of a clip increasing times on the clock the microphone uses,
  * [System.nanoTime]. Cameras stamp their frames with that clock or with the one that keeps

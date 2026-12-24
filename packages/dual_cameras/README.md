@@ -66,8 +66,13 @@ animate them with widgets, and send what it shows with `setLayout`.
 ### Good to know
 
 - Close the cameras when the app goes to the background, and close other cameras
-  of the app before `initialize`. On Android all CameraX code of an app shares
-  one camera provider, the `camera` plugin included.
+  of the app, also those of the `camera` plugin, before `initialize`.
+- Android phones whose maker promises both cameras together are supported, and
+  phones with two good cameras (hardware level `FULL` or `LEVEL_3`) that do not
+  promise it. When one of the latter fails to run both, `initialize` throws and
+  `isSupported` is false until the app starts again, so ask it again then.
+- The cameras are asked for a steady 30 frames per second. Some phones still slow
+  one down in the dark, and clips then have as many frames as the main camera.
 - Clips are 1080p unless asked otherwise, or the next smaller size the phone can
   encode while two cameras are open.
 - `maxDuration` ends a clip by itself. `value.isRecording` turns false and

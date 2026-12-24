@@ -9,6 +9,8 @@ New:
 * Zoom and focus for each camera, and the torch.
 * Each camera is a Flutter texture of its own, for smooth previews made of
   widgets.
+* Android phones with two good cameras can use them together, also when their
+  maker does not promise it. CameraX refuses those, so Camera2 is used now.
 * `stopRecording` waits for a recording that is still starting, cameras that
   open after `dispose` are closed again, and late calls cannot reach cameras
   opened after them.

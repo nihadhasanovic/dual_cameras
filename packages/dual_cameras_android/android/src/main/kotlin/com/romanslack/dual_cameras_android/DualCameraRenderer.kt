@@ -18,15 +18,11 @@ import android.os.Looper
 import android.os.Process
 import android.util.Size
 import android.view.Surface
-import androidx.annotation.VisibleForTesting
-import androidx.camera.core.Preview
-import androidx.camera.core.SurfaceRequest
 import io.flutter.view.TextureRegistry
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
 import java.nio.FloatBuffer
 import java.util.concurrent.CountDownLatch
-import java.util.concurrent.Executor
 import java.util.concurrent.TimeUnit
 
 /**
@@ -70,7 +66,6 @@ internal class DualCameraRenderer(
     private val thread =
         HandlerThread("dual-camera", Process.THREAD_PRIORITY_DISPLAY).apply { start() }
     private val handler = Handler(thread.looper)
-    private val drawExecutor = Executor { handler.post(it) }
 
     // Everything below is only used on the drawing thread.
     private var display: EGLDisplay = EGL14.EGL_NO_DISPLAY
@@ -121,11 +116,6 @@ internal class DualCameraRenderer(
         producers.forEach { (lens, producer) -> followSurface(lens, producer) }
     }
 
-    /** Hands [lens]' frames from CameraX to this renderer. */
-    fun attach(lens: CameraLens, preview: Preview) {
-        preview.setSurfaceProvider(drawExecutor) { request -> provideSurface(lens, request) }
-    }
-
     /** Draws every following frame of the primary camera on [surface] too. */
     fun startRecording(surface: Surface, width: Int, height: Int) = runOnDrawingThread {
         check(!isClosed) { "The cameras are closed" }
@@ -164,7 +154,6 @@ internal class DualCameraRenderer(
      * Runs [block] on the drawing thread and waits for it, unless that thread has ended. Throws
      * here what [block] throws there.
      */
-    @VisibleForTesting
     fun runOnDrawingThread(block: () -> Unit) {
         val done = CountDownLatch(1)
         var failure: RuntimeException? = null
@@ -188,18 +177,9 @@ internal class DualCameraRenderer(
         }
     }
 
-    private fun provideSurface(lens: CameraLens, request: SurfaceRequest) {
-        if (isClosed || program == 0) {
-            request.willNotProvideSurface()
-            return
-        }
-        val input = openInput(lens, request.resolution)
-        request.provideSurface(input.surface, drawExecutor) { closeInput(lens, input) }
-    }
-
     /** Lets a camera write frames of [bufferSize]. Only on the drawing thread. */
-    @VisibleForTesting
     fun openInput(lens: CameraLens, bufferSize: Size): CameraInput {
+        check(!isClosed && program != 0) { "The cameras are closed" }
         val input = CameraInput(createCameraTexture(), bufferSize)
         inputs[lens] = input
         openInputCount++
@@ -207,7 +187,7 @@ internal class DualCameraRenderer(
         return input
     }
 
-    @VisibleForTesting
+    /** Only on the drawing thread, once the camera writes no more frames. */
     fun closeInput(lens: CameraLens, input: CameraInput) {
         if (inputs[lens] === input) inputs.remove(lens)
         input.surface.release()

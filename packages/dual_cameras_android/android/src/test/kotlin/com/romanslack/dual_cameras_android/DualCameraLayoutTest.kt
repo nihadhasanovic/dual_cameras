@@ -22,6 +22,20 @@ class DualCameraLayoutTest {
     }
 
     @Test
+    fun `the top left of the back camera's picture is the bottom left of its sensor`() {
+        val point = sensorPointOf(0.1f, 0.2f, sensorOrientation = 90, isMirrored = false)
+
+        assertEquals(Point(0.2f, 0.9f), point)
+    }
+
+    @Test
+    fun `the top left of the front camera's mirrored picture is the bottom right of its sensor`() {
+        val point = sensorPointOf(0.1f, 0.2f, sensorOrientation = 270, isMirrored = true)
+
+        assertEquals(Point(0.8f, 0.9f), point)
+    }
+
+    @Test
     fun `frames stamped with the microphone's clock keep their time`() {
         val clock = FrameClock(nanoTime = { 1_000 * MS }, elapsedRealtimeNanos = { 9_000 * MS })
 

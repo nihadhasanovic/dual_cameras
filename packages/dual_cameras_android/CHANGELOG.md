@@ -1,6 +1,6 @@
 ## 0.2.0
 
-* New engine: CameraX opens the cameras, OpenGL ES draws them, MediaRecorder
+* New engine: Camera2 opens the cameras, OpenGL ES draws them, MediaRecorder
   records. See the changelog of `dual_cameras`.
 
 ## 0.1.0

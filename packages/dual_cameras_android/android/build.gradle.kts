@@ -47,12 +47,6 @@ android {
 }
 
 dependencies {
-    // CameraX opens the cameras; drawing and recording are done here. An app that also has the
-    // camera plugin shares CameraX with it, so keep this at the version that one uses.
-    val cameraxVersion = "1.7.0"
-    implementation("androidx.camera:camera-core:$cameraxVersion")
-    implementation("androidx.camera:camera-camera2:$cameraxVersion")
-    implementation("androidx.camera:camera-lifecycle:$cameraxVersion")
     testImplementation("junit:junit:4.13.2")
     androidTestImplementation("androidx.test.ext:junit:1.2.1")
     androidTestImplementation("androidx.test:runner:1.6.2")

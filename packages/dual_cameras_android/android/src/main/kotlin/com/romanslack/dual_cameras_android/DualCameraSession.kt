@@ -1,29 +1,15 @@
 package com.romanslack.dual_cameras_android
 
-import android.app.Activity
 import android.content.Context
-import android.content.pm.PackageManager
 import android.graphics.Bitmap
+import android.hardware.camera2.CameraCharacteristics
+import android.hardware.camera2.CameraManager
+import android.hardware.display.DisplayManager
+import android.os.Build
 import android.os.Handler
 import android.os.Looper
-import android.util.Size
+import android.view.Display
 import android.view.Surface
-import androidx.camera.core.Camera
-import androidx.camera.core.CameraInfo
-import androidx.camera.core.CameraSelector
-import androidx.camera.core.CameraState
-import androidx.camera.core.ConcurrentCamera.SingleCameraConfig
-import androidx.camera.core.DisplayOrientedMeteringPointFactory
-import androidx.camera.core.FocusMeteringAction
-import androidx.camera.core.Preview
-import androidx.camera.core.UseCaseGroup
-import androidx.camera.core.resolutionselector.AspectRatioStrategy
-import androidx.camera.core.resolutionselector.ResolutionSelector
-import androidx.camera.core.resolutionselector.ResolutionStrategy
-import androidx.camera.lifecycle.ProcessCameraProvider
-import androidx.core.content.ContextCompat
-import androidx.lifecycle.LifecycleOwner
-import androidx.lifecycle.Observer
 import io.flutter.view.TextureRegistry
 import java.io.File
 import java.util.concurrent.Executors
@@ -31,13 +17,13 @@ import java.util.concurrent.RejectedExecutionException
 
 /**
  * The front and the back camera, open at the same time. Used on the main thread, where the
- * callbacks are called too.
+ * callbacks are called too. The cameras take a while to open and close, so that happens on the
+ * thread of [cameraHandler], which all sessions share to follow one another.
  */
 internal class DualCameraSession(
     val id: Long,
-    private val activity: Activity,
-    private val lifecycleOwner: LifecycleOwner,
-    private val provider: ProcessCameraProvider,
+    private val context: Context,
+    private val cameraHandler: Handler,
     textures: TextureRegistry,
     private val config: SessionConfig,
     private val listener: Listener,
@@ -64,13 +50,16 @@ internal class DualCameraSession(
             override fun onStats(stats: FrameStats) = listener.onStats(stats)
         },
     )
-    private var cameras: Map<CameraLens, Camera> = emptyMap()
-    private val stateObserver = Observer<CameraState> { state ->
-        state.error?.let { fail("camera_error", CameraFailedException(it)) }
-    }
+
+    /** Set on the thread of [cameraHandler], once before the cameras open. */
+    @Volatile
+    private var cameras: Map<CameraLens, LensCamera> = emptyMap()
+
+    /** Only used on the thread of [cameraHandler]. */
+    private val inputs = mutableMapOf<CameraLens, DualCameraRenderer.CameraInput>()
     private var onOpened: ((Result<Unit>) -> Unit)? = null
     private val openTimeout = Runnable {
-        finishOpening(Result.failure(IllegalStateException("The cameras did not start")))
+        fail("camera_error", CameraFailedException("The cameras did not start", isTooMuch = true))
     }
     private var isClosed = false
 
@@ -79,13 +68,12 @@ internal class DualCameraSession(
 
     /** What the open [lens] can do. */
     fun infoOf(lens: CameraLens): LensInfo {
-        val cameraInfo = cameras.getValue(lens).cameraInfo
-        val zoomState = cameraInfo.zoomState.value
+        val camera = cameras.getValue(lens)
         return LensInfo(
             textureId = renderer.textureIds.getValue(lens),
-            minZoom = (zoomState?.minZoomRatio ?: 1f).toDouble(),
-            maxZoom = (zoomState?.maxZoomRatio ?: 1f).toDouble(),
-            hasTorch = cameraInfo.hasFlashUnit(),
+            minZoom = camera.zoomRange.lower.toDouble(),
+            maxZoom = camera.zoomRange.upper.toDouble(),
+            hasTorch = camera.hasTorch,
         )
     }
 
@@ -93,59 +81,56 @@ internal class DualCameraSession(
     fun open(onOpened: (Result<Unit>) -> Unit) {
         this.onOpened = onOpened
         mainHandler.postDelayed(openTimeout, OPEN_TIMEOUT_MS)
-        try {
-            val cameraInfos = checkNotNull(findConcurrentCameras(activity, provider)) {
-                "The phone cannot open both cameras"
-            }
-            // CameraX refuses a second camera while one is bound on its own.
-            provider.unbindAll()
-            cameras = provider.bindToLifecycle(
-                cameraInfos.map { (lens, cameraInfo) ->
-                    val preview = createPreview().also { renderer.attach(lens, it) }
-                    SingleCameraConfig(
-                        cameraInfo.cameraSelector,
-                        UseCaseGroup.Builder().addUseCase(preview).build(),
-                        lifecycleOwner,
-                    )
-                },
-            ).cameras.associateBy { checkNotNull(lensOf(it.cameraInfo)) }
-            cameras.values.forEach { it.cameraInfo.cameraState.observeForever(stateObserver) }
-        } catch (error: Exception) {
-            finishOpening(Result.failure(error))
+        cameraHandler.post { reportFailure(::openCameras) }
+    }
+
+    private fun openCameras() {
+        val manager = context.getSystemService(CameraManager::class.java)
+        val ids = checkNotNull(findCameras(context, manager)) {
+            "The phone cannot open both cameras"
         }
+        val cameras = ids.mapValues { (_, id) ->
+            LensCamera(manager, id, cameraHandler, ::reportFailure)
+        }
+        this.cameras = cameras
+        var openCount = 0
+        cameras.values.forEach { camera ->
+            // Phones want both cameras open before the first one starts.
+            camera.open { if (++openCount == cameras.size) reportFailure(::startCameras) }
+        }
+    }
+
+    private fun startCameras() {
+        cameras.forEach { (lens, camera) ->
+            val size = camera.frameSizeFor(config.resolution)
+            renderer.runOnDrawingThread { inputs[lens] = renderer.openInput(lens, size) }
+            inputs[lens]?.let { camera.start(it.surface, size) }
+        }
+    }
+
+    private fun reportFailure(block: () -> Unit) {
+        try {
+            block()
+        } catch (error: Exception) {
+            reportFailure(error)
+        }
+    }
+
+    private fun reportFailure(error: Exception) {
+        mainHandler.post { fail("camera_error", error) }
     }
 
     fun setLayout(layout: LayoutMessage) {
         renderer.layout = DualCameraLayout(layout, config.resolution)
     }
 
-    fun setZoomRatio(lens: CameraLens, ratio: Float) {
-        val camera = cameraOf(lens)
-        val limits = camera.cameraInfo.zoomState.value
-        camera.cameraControl.setZoomRatio(
-            if (limits == null) ratio else ratio.coerceIn(limits.minZoomRatio, limits.maxZoomRatio),
-        )
-    }
+    fun setZoomRatio(lens: CameraLens, ratio: Float) = cameraOf(lens).setZoomRatio(ratio)
 
-    fun setTorchEnabled(isEnabled: Boolean) {
-        val camera = cameraOf(CameraLens.BACK)
-        check(camera.cameraInfo.hasFlashUnit()) { "The phone has no torch" }
-        camera.cameraControl.enableTorch(isEnabled)
-    }
+    fun setTorchEnabled(isEnabled: Boolean) =
+        cameraOf(CameraLens.BACK).setTorchEnabled(isEnabled)
 
     /** Focuses [lens] on a point of its upright picture, given as fractions of its size. */
-    fun setFocusPoint(lens: CameraLens, x: Float, y: Float) {
-        val camera = cameraOf(lens)
-        val point = DisplayOrientedMeteringPointFactory(
-            ContextCompat.getDisplayOrDefault(activity),
-            camera.cameraInfo,
-            1f,
-            1f,
-        ).createPoint(x, y)
-        val action = FocusMeteringAction.Builder(point).build()
-        check(camera.cameraInfo.isFocusMeteringSupported(action)) { "The lens cannot focus" }
-        camera.cameraControl.startFocusAndMetering(action)
-    }
+    fun setFocusPoint(lens: CameraLens, x: Float, y: Float) = cameraOf(lens).setFocusPoint(x, y)
 
     /** Saves the current picture and calls [onSaved] with the file's path. */
     fun takePhoto(onSaved: (Result<String>) -> Unit) = renderer.takePhoto { photo ->
@@ -161,7 +146,7 @@ internal class DualCameraSession(
     fun startRecording(onStarted: (Result<Unit>) -> Unit) = runOnFileThread(onStarted) {
         check(recorder == null) { "A recording is already running" }
         val recorder = DualCameraRecorder.start(
-            activity,
+            context,
             createFile("mp4"),
             DualCameraRecorder.Settings(
                 resolution = config.resolution,
@@ -202,18 +187,24 @@ internal class DualCameraSession(
         recorder.file.path
     }
 
-    fun close() {
-        if (isClosed) return
+    /** Closes the cameras and calls [onClosed] once others can open them. */
+    fun close(onClosed: () -> Unit) {
         isClosed = true
         finishOpening(Result.failure(IllegalStateException("The cameras were closed")))
-        cameras.values.forEach { it.cameraInfo.cameraState.removeObserver(stateObserver) }
-        provider.unbindAll()
         renderer.close()
+        cameraHandler.post {
+            cameras.values.forEach { it.close() }
+            renderer.runOnDrawingThread {
+                inputs.forEach { (lens, input) -> renderer.closeInput(lens, input) }
+            }
+            inputs.clear()
+            mainHandler.post(onClosed)
+        }
         fileExecutor.execute { recorder?.discard() }
         fileExecutor.shutdown()
     }
 
-    private fun cameraOf(lens: CameraLens): Camera =
+    private fun cameraOf(lens: CameraLens): LensCamera =
         checkNotNull(cameras[lens]) { "The cameras are closed" }
 
     private fun finishOpening(outcome: Result<Unit>) {
@@ -223,17 +214,12 @@ internal class DualCameraSession(
         onOpened(outcome)
     }
 
-    /**
-     * Ends opening the cameras with [error], or reports it once they are open. CameraX may still
-     * get over a camera that is only in use elsewhere, so opening goes on until the timeout then.
-     */
+    /** Ends opening the cameras with [error], or reports it once they are open. */
     private fun fail(code: String, error: Exception) {
-        when {
-            isClosed -> return
-            onOpened == null -> listener.onError(code, error.message ?: code)
-            error is CameraFailedException && error.isRecoverable -> return
-            else -> finishOpening(Result.failure(error))
-        }
+        if (isClosed) return
+        if (onOpened == null) return listener.onError(code, error.message ?: code)
+        if (error is CameraFailedException && error.isTooMuch) didTwoCamerasFail = true
+        finishOpening(Result.failure(error))
     }
 
     private fun <T> runOnFileThread(onDone: (Result<T>) -> Unit, block: () -> T) {
@@ -249,51 +235,22 @@ internal class DualCameraSession(
     }
 
     private fun createFile(extension: String): File =
-        File.createTempFile("dual_camera_", ".$extension", activity.cacheDir)
-
-    private fun createPreview(): Preview = Preview.Builder()
-        .setTargetRotation(Surface.ROTATION_0)
-        .setResolutionSelector(
-            ResolutionSelector.Builder()
-                .setAspectRatioStrategy(AspectRatioStrategy.RATIO_16_9_FALLBACK_AUTO_STRATEGY)
-                .setResolutionStrategy(
-                    ResolutionStrategy(
-                        // Cameras count their sizes lying on the side.
-                        Size(config.resolution.height, config.resolution.width),
-                        ResolutionStrategy.FALLBACK_RULE_CLOSEST_HIGHER_THEN_LOWER,
-                    ),
-                )
-                .build(),
-        )
-        .build()
-
-    /** What CameraX says is wrong with a camera. */
-    private class CameraFailedException(error: CameraState.StateError) :
-        Exception("The camera failed: ${describe(error.code)}", error.cause) {
-        val isRecoverable = error.type == CameraState.ErrorType.RECOVERABLE
-
-        private companion object {
-            fun describe(code: Int): String = when (code) {
-                CameraState.ERROR_MAX_CAMERAS_IN_USE -> "too many cameras are in use"
-                CameraState.ERROR_CAMERA_IN_USE -> "another app uses it"
-                CameraState.ERROR_CAMERA_DISABLED -> "the device's policy forbids it"
-                CameraState.ERROR_CAMERA_FATAL_ERROR -> "it stopped working"
-                CameraState.ERROR_DO_NOT_DISTURB_MODE_ENABLED -> "do not disturb is on"
-                else -> "error $code"
-            }
-        }
-    }
+        File.createTempFile("dual_camera_", ".$extension", context.cacheDir)
 
     companion object {
         private const val OPEN_TIMEOUT_MS = 5_000L
         private const val JPEG_QUALITY = 95
 
+        /** Whether this phone could not run both cameras when it was tried. */
+        @Volatile
+        private var didTwoCamerasFail = false
+
         /** Whether the phone can open its front and back camera together right now. */
-        fun capabilitiesOf(context: Context, provider: ProcessCameraProvider): CameraCapabilities {
+        fun capabilitiesOf(context: Context): CameraCapabilities {
+            val manager = context.getSystemService(CameraManager::class.java)
             val reason = when {
                 !isUpright(context) -> UnsupportedReason.UNSUPPORTED_ORIENTATION
-                findConcurrentCameras(context, provider) == null ->
-                    UnsupportedReason.NO_CONCURRENT_CAMERA
+                findCameras(context, manager) == null -> UnsupportedReason.NO_CONCURRENT_CAMERA
                 else -> null
             }
             return CameraCapabilities(isSupported = reason == null, reason = reason)
@@ -304,30 +261,33 @@ internal class DualCameraSession(
          * upright; support others when an app needs clips on their side.
          */
         private fun isUpright(context: Context): Boolean =
-            ContextCompat.getDisplayOrDefault(context).rotation == Surface.ROTATION_0
+            context.getSystemService(DisplayManager::class.java)
+                .getDisplay(Display.DEFAULT_DISPLAY).rotation == Surface.ROTATION_0
 
-        /** The front and back camera the phone's maker allows to be open together, or null. */
-        private fun findConcurrentCameras(
-            context: Context,
-            provider: ProcessCameraProvider,
-        ): Map<CameraLens, CameraInfo>? {
-            val isSupported =
-                context.packageManager.hasSystemFeature(PackageManager.FEATURE_CAMERA_CONCURRENT)
-            if (!isSupported || !isUpright(context)) return null
-            for (combination in provider.availableConcurrentCameraInfos) {
-                val back = combination.firstOrNull { lensOf(it) == CameraLens.BACK }
-                val front = combination.firstOrNull { lensOf(it) == CameraLens.FRONT }
-                if (back != null && front != null) {
-                    return mapOf(CameraLens.BACK to back, CameraLens.FRONT to front)
+        /** The ids of the front and the back camera to open together, or null. */
+        private fun findCameras(context: Context, manager: CameraManager): Map<CameraLens, String>? {
+            if (!isUpright(context)) return null
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                val promised = manager.concurrentCameraIds.firstNotNullOfOrNull { ids ->
+                    pairOf(ids.sorted().associateWith(manager::getCameraCharacteristics))
                 }
+                if (promised != null) return promised
             }
-            return null
+            // Many phones run two good cameras without their maker promising it.
+            if (didTwoCamerasFail) return null
+            return pairOf(
+                manager.cameraIdList.associateWith(manager::getCameraCharacteristics)
+                    .filterValues(LensCamera::isCapable),
+            )
         }
 
-        private fun lensOf(cameraInfo: CameraInfo): CameraLens? = when (cameraInfo.lensFacing) {
-            CameraSelector.LENS_FACING_BACK -> CameraLens.BACK
-            CameraSelector.LENS_FACING_FRONT -> CameraLens.FRONT
-            else -> null
+        private fun pairOf(cameras: Map<String, CameraCharacteristics>): Map<CameraLens, String>? {
+            fun first(facing: Int): String? = cameras.entries
+                .firstOrNull { it.value[CameraCharacteristics.LENS_FACING] == facing }?.key
+            return mapOf(
+                CameraLens.BACK to (first(CameraCharacteristics.LENS_FACING_BACK) ?: return null),
+                CameraLens.FRONT to (first(CameraCharacteristics.LENS_FACING_FRONT) ?: return null),
+            )
         }
     }
 }

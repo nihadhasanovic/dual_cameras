@@ -1,12 +1,11 @@
 package com.romanslack.dual_cameras_android
 
-import android.app.Activity
 import android.content.Context
 import android.os.Build
+import android.os.Handler
+import android.os.HandlerThread
+import android.os.Looper
 import android.os.PowerManager
-import androidx.camera.lifecycle.ProcessCameraProvider
-import androidx.core.content.ContextCompat
-import androidx.lifecycle.LifecycleOwner
 import io.flutter.embedding.engine.plugins.FlutterPlugin
 import io.flutter.embedding.engine.plugins.activity.ActivityAware
 import io.flutter.embedding.engine.plugins.activity.ActivityPluginBinding
@@ -20,8 +19,8 @@ class DualCamerasPlugin : FlutterPlugin, ActivityAware, DualCameraHostApi {
     private lateinit var context: Context
     private lateinit var textures: TextureRegistry
     private lateinit var flutterApi: DualCameraFlutterApi
-    private var activity: Activity? = null
-    private var isAttached = false
+    private lateinit var cameraThread: HandlerThread
+    private val mainHandler = Handler(Looper.getMainLooper())
     private var session: DualCameraSession? = null
     private var lastSessionId = 0L
     private var thermalListener: PowerManager.OnThermalStatusChangedListener? = null
@@ -30,59 +29,56 @@ class DualCamerasPlugin : FlutterPlugin, ActivityAware, DualCameraHostApi {
         context = binding.applicationContext
         textures = binding.textureRegistry
         flutterApi = DualCameraFlutterApi(binding.binaryMessenger)
-        isAttached = true
+        cameraThread = HandlerThread("dual-camera-lenses").apply { start() }
         DualCameraHostApi.setUp(binding.binaryMessenger, this)
     }
 
     override fun onDetachedFromEngine(binding: FlutterPlugin.FlutterPluginBinding) {
         closeSession()
-        isAttached = false
+        cameraThread.quitSafely()
         DualCameraHostApi.setUp(binding.binaryMessenger, null)
     }
 
-    override fun onAttachedToActivity(binding: ActivityPluginBinding) {
-        activity = binding.activity
-    }
+    override fun onAttachedToActivity(binding: ActivityPluginBinding) = Unit
 
-    override fun onReattachedToActivityForConfigChanges(binding: ActivityPluginBinding) =
-        onAttachedToActivity(binding)
+    override fun onReattachedToActivityForConfigChanges(binding: ActivityPluginBinding) = Unit
 
     /** The cameras run as long as their activity. */
-    override fun onDetachedFromActivity() {
-        closeSession()
-        activity = null
-    }
+    override fun onDetachedFromActivity() = closeSession()
 
     override fun onDetachedFromActivityForConfigChanges() = onDetachedFromActivity()
 
-    override fun probeSupport(callback: (Result<CameraCapabilities>) -> Unit) =
-        withCameraProvider(callback) { provider ->
-            val capabilities = DualCameraSession.capabilitiesOf(activity ?: context, provider)
-            callback(Result.success(capabilities))
+    override fun probeSupport(callback: (Result<CameraCapabilities>) -> Unit) {
+        // The first look at the cameras can take a moment.
+        Handler(cameraThread.looper).post {
+            val capabilities = runCatching { DualCameraSession.capabilitiesOf(context) }
+            mainHandler.post { callback(capabilities) }
         }
+    }
 
-    override fun initialize(config: SessionConfig, callback: (Result<SessionInfo>) -> Unit) =
-        withCameraProvider(callback) { provider ->
-            val activity = checkNotNull(activity) { "There is no activity to show the cameras in" }
-            check(activity is LifecycleOwner) { "The activity has to be a LifecycleOwner" }
-            closeSession()
-            val id = ++lastSessionId
-            val session = DualCameraSession(
-                id, activity, activity, provider, textures, config, listenerOf(id),
-            )
-            this.session = session
-            session.open { outcome ->
-                val opened = outcome.mapCatching {
-                    SessionInfo(
-                        id = id,
-                        back = session.infoOf(CameraLens.BACK),
-                        front = session.infoOf(CameraLens.FRONT),
-                    )
-                }
-                if (opened.isSuccess) followThermalStatus(id) else closeSession(id)
+    override fun initialize(config: SessionConfig, callback: (Result<SessionInfo>) -> Unit) {
+        closeSession()
+        val id = ++lastSessionId
+        val session = DualCameraSession(
+            id, context, Handler(cameraThread.looper), textures, config, listenerOf(id),
+        )
+        this.session = session
+        session.open { outcome ->
+            val opened = outcome.mapCatching {
+                SessionInfo(
+                    id = id,
+                    back = session.infoOf(CameraLens.BACK),
+                    front = session.infoOf(CameraLens.FRONT),
+                )
+            }
+            if (opened.isSuccess) {
+                followThermalStatus(id)
                 callback(opened)
+            } else {
+                closeSession(id) { callback(opened) }
             }
         }
+    }
 
     override fun setLayout(
         sessionId: Long,
@@ -136,8 +132,7 @@ class DualCamerasPlugin : FlutterPlugin, ActivityAware, DualCameraHostApi {
         }
 
     override fun dispose(sessionId: Long, callback: (Result<Unit>) -> Unit) {
-        closeSession(sessionId)
-        callback(Result.success(Unit))
+        closeSession(sessionId) { callback(Result.success(Unit)) }
     }
 
     private fun sessionOf(id: Long): DualCameraSession =
@@ -153,31 +148,13 @@ class DualCamerasPlugin : FlutterPlugin, ActivityAware, DualCameraHostApi {
         block(session)
     }
 
-    /** Closes the session, unless it is another one than [id]. */
-    private fun closeSession(id: Long? = null) {
-        val session = session ?: return
-        if (id != null && session.id != id) return
+    /** Closes the session, unless it is another one than [id], and calls [onClosed] then. */
+    private fun closeSession(id: Long? = null, onClosed: () -> Unit = {}) {
+        val session = session
+        if (session == null || id != null && session.id != id) return onClosed()
         this.session = null
         unfollowThermalStatus()
-        session.close()
-    }
-
-    private fun <T> withCameraProvider(
-        callback: (Result<T>) -> Unit,
-        block: (ProcessCameraProvider) -> Unit,
-    ) {
-        val provider = ProcessCameraProvider.getInstance(context)
-        provider.addListener(
-            {
-                if (!isAttached) return@addListener
-                try {
-                    block(provider.get())
-                } catch (error: Exception) {
-                    callback(Result.failure(error))
-                }
-            },
-            ContextCompat.getMainExecutor(context),
-        )
+        session.close(onClosed)
     }
 
     private fun listenerOf(sessionId: Long) = object : DualCameraSession.Listener {
@@ -196,7 +173,7 @@ class DualCamerasPlugin : FlutterPlugin, ActivityAware, DualCameraHostApi {
             flutterApi.onThermal(sessionId, thermalLevelOf(status)) {}
         }
         context.getSystemService(PowerManager::class.java)
-            .addThermalStatusListener(ContextCompat.getMainExecutor(context), listener)
+            .addThermalStatusListener(context.mainExecutor, listener)
         thermalListener = listener
     }
 
