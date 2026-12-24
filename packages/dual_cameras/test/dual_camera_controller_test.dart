@@ -202,6 +202,15 @@ void main() {
     expect(camera.takePhoto, throwsStateError);
   });
 
+  test('an animation may set layouts after dispose', () async {
+    await camera.initialize();
+    await camera.dispose();
+
+    await camera.setLayout(const DualLayout.splitVertical());
+
+    expect(platform.layouts, hasLength(1), reason: 'only the one to open with');
+  });
+
   testWidgets('the preview puts the cameras where the layout says',
       (tester) async {
     tester.view.physicalSize = const Size(900, 1600);

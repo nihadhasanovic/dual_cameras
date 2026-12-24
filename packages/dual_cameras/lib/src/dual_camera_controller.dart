@@ -161,8 +161,10 @@ class DualCameraController extends ValueNotifier<DualCameraValue> {
   }
 
   /// Moves the cameras in the picture, also while recording. Call it for every
-  /// frame of an animation to have the clip show it too.
+  /// frame of an animation to have the clip show it too. Does nothing after
+  /// [dispose], as an animation may run on for a moment.
   Future<void> setLayout(DualLayout layout) async {
+    if (_isDisposed) return;
     value = value.copyWith(layout: layout);
     final int? sessionId = _sessionId;
     if (sessionId == null) return;
