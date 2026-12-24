@@ -115,10 +115,14 @@ void main() {
   test('closes cameras that open after it was disposed', () async {
     platform.opening = Completer<void>();
     final Future<void> opened = camera.initialize();
-    await camera.dispose();
+    bool isClosed = false;
+    final Future<void> closed = camera.dispose().then((_) => isClosed = true);
+    await pumpEventQueue();
+    expect(isClosed, isFalse, reason: 'the phone is still opening them');
     platform.opening!.complete();
 
     await expectLater(opened, throwsStateError);
+    await closed;
     expect(platform.calls, ['initialize', 'dispose 7']);
   });
 

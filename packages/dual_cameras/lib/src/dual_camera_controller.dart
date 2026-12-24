@@ -106,7 +106,9 @@ class DualCameraController extends ValueNotifier<DualCameraValue> {
   StreamSubscription<DualCameraEvent>? _events;
   int? _sessionId;
   Future<void>? _recordingStart;
-  bool _isOpening = false;
+
+  /// Set while [initialize] runs.
+  Completer<void>? _opening;
   bool _isDisposed = false;
 
   /// Checks whether this device can open its front and back camera together,
@@ -140,16 +142,15 @@ class DualCameraController extends ValueNotifier<DualCameraValue> {
     Duration? maxDuration,
     bool reportStats = false,
   }) async {
-    if (_isDisposed || _isOpening || _sessionId != null) {
+    if (_isDisposed || _opening != null || _sessionId != null) {
       throw StateError('The cameras are open already, or were closed for good');
     }
-    _isOpening = true;
-    // Listens first, as the first events come right after the cameras open.
-    _events ??= _platform.events.listen(_onEvent);
-    final DualLayout openedLayout = value.layout;
-    final SessionInfo session;
+    final Completer<void> opening = _opening = Completer<void>();
     try {
-      session = await _platform.initialize(
+      // Listens first, as the first events come right after the cameras open.
+      _events ??= _platform.events.listen(_onEvent);
+      final DualLayout openedLayout = value.layout;
+      final SessionInfo session = await _platform.initialize(
         SessionConfig(
           layout: openedLayout.toMessage(),
           resolution: resolution,
@@ -159,17 +160,18 @@ class DualCameraController extends ValueNotifier<DualCameraValue> {
           reportStats: reportStats,
         ),
       );
+      if (_isDisposed) {
+        await _platform.dispose(session.id);
+        throw StateError('The cameras were closed while they opened');
+      }
+      _sessionId = session.id;
+      value = value.copyWith(back: session.back, front: session.front);
+      // Moved while the cameras opened.
+      if (value.layout != openedLayout) await setLayout(value.layout);
     } finally {
-      _isOpening = false;
+      _opening = null;
+      opening.complete();
     }
-    if (_isDisposed) {
-      await _platform.dispose(session.id);
-      throw StateError('The cameras were closed while they opened');
-    }
-    _sessionId = session.id;
-    value = value.copyWith(back: session.back, front: session.front);
-    // Moved while the cameras opened.
-    if (value.layout != openedLayout) await setLayout(value.layout);
   }
 
   /// Moves the cameras in the picture, also while recording. Call it for every
@@ -253,6 +255,8 @@ class DualCameraController extends ValueNotifier<DualCameraValue> {
     _sessionId = null;
     _events?.cancel();
     super.dispose();
+    // Cameras that are still opening close as soon as they are open.
+    await _opening?.future;
     if (sessionId != null) await _platform.dispose(sessionId);
   }
 }
