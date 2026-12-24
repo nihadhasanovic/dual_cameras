@@ -3,7 +3,6 @@ package com.romanslack.dual_cameras_android
 import android.graphics.Bitmap
 import android.graphics.Color
 import android.graphics.RectF
-import android.graphics.SurfaceTexture
 import android.opengl.EGL14
 import android.opengl.EGLConfig
 import android.opengl.EGLContext
@@ -12,6 +11,7 @@ import android.opengl.EGLExt
 import android.opengl.EGLSurface
 import android.opengl.GLES11Ext
 import android.opengl.GLES20
+import android.os.Build
 import android.os.Handler
 import android.os.HandlerThread
 import android.os.Looper
@@ -86,12 +86,12 @@ internal class DualCameraRenderer(
     private var hasStarted = false
     private var isClosed = false
 
-    internal class CameraInput(val textureId: Int, val bufferSize: Size) {
-        val texture = SurfaceTexture(textureId).apply {
-            setDefaultBufferSize(bufferSize.width, bufferSize.height)
-        }
-        val surface = Surface(texture)
-        val matrix = FloatArray(16)
+    /** What one camera delivers. */
+    internal class CameraInput(
+        val textureId: Int,
+        val bufferSize: Size,
+        val frames: CameraFrames,
+    ) {
         var hasFrame = false
 
         /** Phones mount their cameras sideways, so the buffer's long side is the picture's height. */
@@ -102,6 +102,7 @@ internal class DualCameraRenderer(
 
     private class Recording(val surface: EGLSurface, val width: Int, val height: Int) {
         val clock = FrameClock()
+        val pacer = FramePacer()
         var hasFrame = false
     }
 
@@ -116,19 +117,24 @@ internal class DualCameraRenderer(
         producers.forEach { (lens, producer) -> followSurface(lens, producer) }
     }
 
-    /** Draws every following frame of the primary camera on [surface] too. */
-    fun startRecording(surface: Surface, width: Int, height: Int) = runOnDrawingThread {
-        check(!isClosed) { "The cameras are closed" }
-        recording = Recording(createWindow(surface), width, height)
+    /** Draws both cameras together on [surface] from now on, for every frame of one of them. */
+    fun startRecording(surface: Surface, width: Int, height: Int) {
+        val isStarted = runOnDrawingThread {
+            check(!isClosed) { "The cameras are closed" }
+            recording = Recording(createWindow(surface), width, height)
+        }
+        check(isStarted) { "Drawing is stuck" }
     }
 
     /** Returns once nothing is drawn on the recording's surface anymore. */
-    fun stopRecording() = runOnDrawingThread {
-        val recording = recording ?: return@runOnDrawingThread
-        // A clip needs a frame, even one stopped before the camera delivered the next.
-        if (!recording.hasFrame) drawRecordingFrame(recording, layout, System.nanoTime())
-        this.recording = null
-        destroySurface(recording.surface)
+    fun stopRecording() {
+        runOnDrawingThread {
+            val recording = recording ?: return@runOnDrawingThread
+            // A clip needs a frame, even one stopped before the camera delivered the next.
+            if (!recording.hasFrame) drawRecordingFrame(recording, layout, System.nanoTime())
+            this.recording = null
+            destroySurface(recording.surface)
+        }
     }
 
     /** Draws the current picture and hands it to [onPhoto] on the drawing thread. */
@@ -151,10 +157,10 @@ internal class DualCameraRenderer(
     }
 
     /**
-     * Runs [block] on the drawing thread and waits for it, unless that thread has ended. Throws
-     * here what [block] throws there.
+     * Runs [block] on the drawing thread and waits for it. Throws here what [block] throws there.
+     * Returns false when that thread has ended, or is too busy to have done it yet.
      */
-    fun runOnDrawingThread(block: () -> Unit) {
+    fun runOnDrawingThread(block: () -> Unit): Boolean {
         val done = CountDownLatch(1)
         var failure: RuntimeException? = null
         val isPosted = handler.post {
@@ -166,7 +172,9 @@ internal class DualCameraRenderer(
                 done.countDown()
             }
         }
-        if (isPosted && done.await(MAX_WAIT_MS, TimeUnit.MILLISECONDS)) failure?.let { throw it }
+        val isDone = isPosted && done.await(MAX_WAIT_MS, TimeUnit.MILLISECONDS)
+        failure?.let { throw it }
+        return isDone
     }
 
     private fun reportFailure(block: () -> Unit) {
@@ -177,32 +185,60 @@ internal class DualCameraRenderer(
         }
     }
 
-    /** Lets a camera write frames of [bufferSize]. Only on the drawing thread. */
-    fun openInput(lens: CameraLens, bufferSize: Size): CameraInput {
+    /**
+     * Lets a camera write frames of [bufferSize]: [VideoFrames] when its [videoSensorOrientation]
+     * is given, else [PreviewFrames]. Only on the drawing thread.
+     */
+    fun openInput(
+        lens: CameraLens,
+        bufferSize: Size,
+        videoSensorOrientation: Int? = null,
+    ): CameraInput {
         check(!isClosed && program != 0) { "The cameras are closed" }
-        val input = CameraInput(createCameraTexture(), bufferSize)
+        val textureId = createCameraTexture()
+        val onFrame = { onFrame(lens, textureId) }
+        val frames =
+            if (videoSensorOrientation != null &&
+                Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU
+            ) {
+                VideoFrames(
+                    display, textureId, bufferSize, videoSensorOrientation,
+                    isFront = lens == CameraLens.FRONT, handler, onFrame,
+                )
+            } else {
+                PreviewFrames(textureId, bufferSize, handler, onFrame)
+            }
+        val input = CameraInput(textureId, bufferSize, frames)
         inputs[lens] = input
         openInputCount++
-        input.texture.setOnFrameAvailableListener({ onFrame(lens, input) }, handler)
         return input
     }
 
     /** Only on the drawing thread, once the camera writes no more frames. */
     fun closeInput(lens: CameraLens, input: CameraInput) {
         if (inputs[lens] === input) inputs.remove(lens)
-        input.surface.release()
-        input.texture.release()
+        input.frames.close()
         GLES20.glDeleteTextures(1, intArrayOf(input.textureId), 0)
         openInputCount--
         tearDownIfUnused()
     }
 
-    private fun onFrame(lens: CameraLens, input: CameraInput) {
-        if (isClosed || inputs[lens] !== input) return
+    private fun onFrame(lens: CameraLens, textureId: Int) {
+        val input = inputs[lens]
+        if (isClosed || input?.textureId != textureId) return
+        try {
+            showFrame(lens, input)
+        } catch (error: RuntimeException) {
+            // Its next frames would fail too.
+            inputs.remove(lens)
+            mainHandler.post { listener.onFailed(error) }
+        }
+    }
+
+    private fun showFrame(lens: CameraLens, input: CameraInput) {
         makeCurrent(idleSurface)
         val drawStartNs = System.nanoTime()
-        input.texture.updateTexImage()
-        input.texture.getTransformMatrix(input.matrix)
+        val cameraTimestampNs = input.frames.showNext() ?: return
         input.hasFrame = true
 
         val layout = layout
@@ -212,9 +248,12 @@ internal class DualCameraRenderer(
             draw(lens, input, wholePicture, layout.mirrorFront, turn = upright)
             EGL14.eglSwapBuffers(display, preview)
         }
-
+        recording?.let {
+            if (it.pacer.isDue(lens, layout.primary)) {
+                drawRecordingFrame(it, layout, cameraTimestampNs)
+            }
+        }
         if (lens == layout.primary) {
-            recording?.let { drawRecordingFrame(it, layout, input.texture.timestamp) }
             meter?.add(System.nanoTime() - drawStartNs)?.let { stats ->
                 mainHandler.post { listener.onStats(stats) }
             }
@@ -318,7 +357,7 @@ internal class DualCameraRenderer(
         GLES20.glActiveTexture(GLES20.GL_TEXTURE0)
         GLES20.glBindTexture(GLES11Ext.GL_TEXTURE_EXTERNAL_OES, input.textureId)
         GLES20.glUniform1i(uniform("uCamera"), 0)
-        GLES20.glUniformMatrix4fv(uniform("uCameraMatrix"), 1, false, input.matrix, 0)
+        GLES20.glUniformMatrix4fv(uniform("uCameraMatrix"), 1, false, input.frames.matrix, 0)
         GLES20.glUniformMatrix2fv(uniform("uTurn"), 1, false, turn, 0)
         GLES20.glUniform2f(
             uniform("uPicture"),
@@ -416,8 +455,9 @@ internal class DualCameraRenderer(
                     }
                 }
 
-                override fun onSurfaceCleanup() =
+                override fun onSurfaceCleanup() {
                     runOnDrawingThread { previews.remove(lens)?.let(::destroySurface) }
+                }
             },
         )
     }

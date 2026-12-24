@@ -34,8 +34,8 @@ class DualCamerasPlugin : FlutterPlugin, ActivityAware, DualCameraHostApi {
     }
 
     override fun onDetachedFromEngine(binding: FlutterPlugin.FlutterPluginBinding) {
-        closeSession()
-        cameraThread.quitSafely()
+        // The thread has to see the cameras closed first.
+        closeSession { cameraThread.quitSafely() }
         DualCameraHostApi.setUp(binding.binaryMessenger, null)
     }
 

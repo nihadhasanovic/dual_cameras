@@ -157,7 +157,7 @@ class DualCameraPipelineTest {
     }
 
     private fun paint(lens: CameraLens, top: Int, bottom: Int) {
-        val surface = inputs.getValue(lens).surface
+        val surface = inputs.getValue(lens).frames.surface
         val canvas = surface.lockCanvas(null)
         canvas.drawColor(bottom)
         canvas.save()

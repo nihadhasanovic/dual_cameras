@@ -28,15 +28,24 @@ internal class LensCamera(
     private val onFailed: (CameraFailedException) -> Unit,
 ) {
     private val characteristics = manager.getCameraCharacteristics(cameraId)
-    private val isFront =
+    val isFront: Boolean =
         characteristics[CameraCharacteristics.LENS_FACING] == CameraCharacteristics.LENS_FACING_FRONT
+
+    /** How far the sensor is turned from the upright phone, in degrees. */
+    val sensorOrientation: Int =
+        checkNotNull(characteristics[CameraCharacteristics.SENSOR_ORIENTATION])
     private val sensorArea: Rect =
         checkNotNull(characteristics[CameraCharacteristics.SENSOR_INFO_ACTIVE_ARRAY_SIZE])
 
-    /** Zooming through the crop, as phones before Android 11 do, starts at the whole picture. */
-    val zoomRange: Range<Float> =
-        zoomRatioRange()
-            ?: Range(1f, characteristics[CameraCharacteristics.SCALER_AVAILABLE_MAX_DIGITAL_ZOOM] ?: 1f)
+    /** Next to another camera, phones promise no wider picture and no closer one than this. */
+    val zoomRange: Range<Float> = Range(
+        1f,
+        characteristics[CameraCharacteristics.SCALER_AVAILABLE_MAX_DIGITAL_ZOOM] ?: 1f,
+    )
+
+    /** Phones before Android 11 zoom by cropping the sensor instead. */
+    private val hasZoomRatio = Build.VERSION.SDK_INT >= Build.VERSION_CODES.R &&
+        characteristics[CameraCharacteristics.CONTROL_ZOOM_RATIO_RANGE] != null
     val hasTorch: Boolean = characteristics[CameraCharacteristics.FLASH_INFO_AVAILABLE] == true
     private val canFocus = regionCount(CameraCharacteristics.CONTROL_MAX_REGIONS_AF) > 0
     private val canMeter = regionCount(CameraCharacteristics.CONTROL_MAX_REGIONS_AE) > 0
@@ -47,7 +56,9 @@ internal class LensCamera(
     private var request: CaptureRequest.Builder? = null
     private var frameSize = Size(0, 0)
     private var zoomRatio = 1f
+    private var isOpening = false
     private var isClosed = false
+    private var onClosed: () -> Unit = {}
     private val resetFocus = Runnable(::focusContinuously)
 
     /** The size to ask frames in for a [picture]: the smallest widescreen one that fills it. */
@@ -69,28 +80,31 @@ internal class LensCamera(
     fun open(onOpened: () -> Unit) {
         try {
             manager.openCamera(cameraId, deviceCallback(onOpened), handler)
+            isOpening = true
         } catch (error: CameraAccessException) {
             throw CameraFailedException(
                 "The camera failed: ${error.message}",
-                isTooMuch = error.reason == CameraAccessException.MAX_CAMERAS_IN_USE,
+                isPhonesFault = error.reason == CameraAccessException.MAX_CAMERAS_IN_USE ||
+                    error.reason == CameraAccessException.CAMERA_ERROR,
             )
         }
     }
 
     private fun deviceCallback(onOpened: () -> Unit) = object : CameraDevice.StateCallback() {
         override fun onOpened(camera: CameraDevice) {
-            if (isClosed) return camera.close()
+            if (isClosed) return closeLate(camera)
+            isOpening = false
             device = camera
             onOpened()
         }
 
         override fun onDisconnected(camera: CameraDevice) {
-            camera.close()
-            fail("another app uses it")
+            closeLate(camera)
+            fail("another app uses it", isPhonesFault = false)
         }
 
         override fun onError(camera: CameraDevice, error: Int) {
-            camera.close()
+            closeLate(camera)
             fail(
                 when (error) {
                     ERROR_CAMERA_IN_USE -> "another app uses it"
@@ -98,39 +112,60 @@ internal class LensCamera(
                     ERROR_CAMERA_DISABLED -> "the device's policy forbids it"
                     else -> "it stopped working ($error)"
                 },
-                isTooMuch = error == ERROR_MAX_CAMERAS_IN_USE,
+                isPhonesFault = error != ERROR_CAMERA_IN_USE && error != ERROR_CAMERA_DISABLED,
             )
+        }
+
+        /** Also ends a [close] that came while the camera was still opening. */
+        private fun closeLate(camera: CameraDevice) {
+            camera.close()
+            isOpening = false
+            onClosed()
+            onClosed = {}
         }
     }
 
-    /** Sends frames of [size] to [surface] until the camera closes. */
+    /**
+     * Sends frames of [size] to [surface] until the camera closes. When the phone refuses that,
+     * it tries the surface of [openOtherSurface], if there is one.
+     */
     @Suppress("DEPRECATION")
-    fun start(surface: Surface, size: Size) {
+    fun start(surface: Surface, size: Size, openOtherSurface: (() -> Surface)?) {
         val device = device ?: return
         frameSize = size
+        val onRefused: (String?) -> Unit = { reason ->
+            if (openOtherSurface == null) {
+                fail("it cannot send its pictures ($reason)", isPhonesFault = true)
+            } else if (!isClosed) {
+                start(openOtherSurface(), size, openOtherSurface = null)
+            }
+        }
         try {
-            device.createCaptureSession(listOf(surface), sessionCallback(device, surface), handler)
-        } catch (error: CameraAccessException) {
-            // Phones that cannot run both cameras refuse the second one here or in the callback.
-            throw CameraFailedException(
-                "The camera failed: ${error.message}",
-                isTooMuch = error.reason == CameraAccessException.CAMERA_ERROR,
+            device.createCaptureSession(
+                listOf(surface), sessionCallback(device, surface, onRefused), handler,
             )
+        } catch (error: CameraAccessException) {
+            // Some phones refuse the second camera here instead of in the callback.
+            onRefused(error.message)
+        } catch (error: IllegalArgumentException) {
+            onRefused(error.message)
         }
     }
 
-    private fun sessionCallback(device: CameraDevice, surface: Surface) =
-        object : CameraCaptureSession.StateCallback() {
-            override fun onConfigured(session: CameraCaptureSession) {
-                if (isClosed) return
-                this@LensCamera.session = session
-                ignoreClosing { request = createRequest(device, surface) }
-                applySettings()
-            }
-
-            override fun onConfigureFailed(session: CameraCaptureSession) =
-                fail("it cannot send its pictures", isTooMuch = true)
+    private fun sessionCallback(
+        device: CameraDevice,
+        surface: Surface,
+        onRefused: (String?) -> Unit,
+    ) = object : CameraCaptureSession.StateCallback() {
+        override fun onConfigured(session: CameraCaptureSession) {
+            if (isClosed) return
+            this@LensCamera.session = session
+            ignoreClosing { request = createRequest(device, surface) }
+            applySettings()
         }
+
+        override fun onConfigureFailed(session: CameraCaptureSession) = onRefused(null)
+    }
 
     private fun createRequest(device: CameraDevice, surface: Surface): CaptureRequest.Builder =
         device.createCaptureRequest(CameraDevice.TEMPLATE_RECORD).apply {
@@ -140,7 +175,7 @@ internal class LensCamera(
 
     fun setZoomRatio(ratio: Float) = change {
         zoomRatio = zoomRange.clamp(ratio)
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R && zoomRatioRange() != null) {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R && hasZoomRatio) {
             set(CaptureRequest.CONTROL_ZOOM_RATIO, zoomRatio)
         } else {
             set(CaptureRequest.SCALER_CROP_REGION, shownSensorArea())
@@ -159,13 +194,14 @@ internal class LensCamera(
 
     /**
      * Focuses on a point of the upright picture, given as fractions of its size, and sets the
-     * brightness by it. Goes back to the whole picture after a while.
+     * brightness by it. Goes back to the whole picture after a while. The front camera's picture
+     * can be [isMirrored].
      */
-    fun setFocusPoint(x: Float, y: Float) {
+    fun setFocusPoint(x: Float, y: Float, isMirrored: Boolean) {
         check(canFocus || canMeter) { "The lens cannot focus" }
         handler.removeCallbacks(resetFocus)
         change {
-            val area = arrayOf(meteringAreaAround(x, y))
+            val area = arrayOf(meteringAreaAround(x, y, isMirrored))
             if (canMeter) set(CaptureRequest.CONTROL_AE_REGIONS, area)
             if (canFocus) {
                 set(CaptureRequest.CONTROL_AF_REGIONS, area)
@@ -176,14 +212,15 @@ internal class LensCamera(
         handler.postDelayed(resetFocus, FOCUS_HOLD_MS)
     }
 
-    /** Returns once the camera writes no more frames. */
-    fun close() {
+    /** Calls [onClosed] once the camera writes no more frames and others can open it. */
+    fun close(onClosed: () -> Unit = {}) {
         isClosed = true
         handler.removeCallbacks(resetFocus)
         session = null
         request = null
         device?.close()
         device = null
+        if (isOpening) this.onClosed = onClosed else onClosed()
     }
 
     private fun focusContinuously() = change {
@@ -225,18 +262,11 @@ internal class LensCamera(
         }
     }
 
-    private fun fail(reason: String, isTooMuch: Boolean = false) {
+    private fun fail(reason: String, isPhonesFault: Boolean) {
         if (isClosed) return
         close()
-        onFailed(CameraFailedException("The camera failed: $reason", isTooMuch))
+        onFailed(CameraFailedException("The camera failed: $reason", isPhonesFault))
     }
-
-    private fun zoomRatioRange(): Range<Float>? =
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
-            characteristics[CameraCharacteristics.CONTROL_ZOOM_RATIO_RANGE]
-        } else {
-            null
-        }
 
     private fun regionCount(key: CameraCharacteristics.Key<Int>): Int = characteristics[key] ?: 0
 
@@ -249,20 +279,18 @@ internal class LensCamera(
     /** The part of the sensor the frames come from. */
     private fun shownSensorArea(): Rect {
         // With a zoom ratio, the camera counts from what it shows.
-        val zoom = if (zoomRatioRange() == null) zoomRatio else 1f
+        val zoom = if (hasZoomRatio) 1f else zoomRatio
         return sensorArea.centerPart(1 / zoom, 1 / zoom)
     }
 
-    private fun meteringAreaAround(x: Float, y: Float): MeteringRectangle {
+    private fun meteringAreaAround(x: Float, y: Float, isMirrored: Boolean): MeteringRectangle {
         val shown = shownSensorArea()
         val crop = coverCrop(
             pictureAspectRatio = shown.width().toFloat() / shown.height(),
             frameAspectRatio = frameSize.width.toFloat() / frameSize.height,
         )
         val frame = shown.centerPart(crop.width, crop.height)
-        val point = sensorPointOf(
-            x, y, checkNotNull(characteristics[CameraCharacteristics.SENSOR_ORIENTATION]), isFront,
-        )
+        val point = sensorPointOf(x, y, sensorOrientation, isMirrored)
         val size = (frame.height() * METERING_AREA_SIZE).toInt()
         return MeteringRectangle(
             (frame.left + (point.x * frame.width()).toInt() - size / 2)
@@ -290,6 +318,10 @@ internal class LensCamera(
         /** A part of the picture's shorter side. */
         private const val METERING_AREA_SIZE = 0.15f
 
+        /** Whether the camera's picture stands upright when the phone does. Not so on some tablets. */
+        fun isMountedSideways(characteristics: CameraCharacteristics): Boolean =
+            characteristics[CameraCharacteristics.SENSOR_ORIENTATION] in setOf(90, 270)
+
         /** Whether the camera is a good one, which can be expected to run next to another. */
         fun isCapable(characteristics: CameraCharacteristics): Boolean =
             characteristics[CameraCharacteristics.INFO_SUPPORTED_HARDWARE_LEVEL] in setOf(
@@ -302,6 +334,6 @@ internal class LensCamera(
 /** A camera that could not open or stopped. */
 internal class CameraFailedException(
     message: String,
-    /** Whether the phone cannot run this camera next to the other one. */
-    val isTooMuch: Boolean,
+    /** Whether the phone may not be able to run this camera next to the other one. */
+    val isPhonesFault: Boolean,
 ) : Exception(message)

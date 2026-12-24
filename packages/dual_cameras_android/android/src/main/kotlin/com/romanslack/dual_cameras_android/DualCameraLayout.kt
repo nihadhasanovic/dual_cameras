@@ -115,6 +115,32 @@ internal class FrameClock(
     }
 }
 
+/**
+ * Picks the camera whose frames set the pace of a clip. It stays the same when the cameras swap,
+ * as they do not take their frames at the same time, and a change of pace shows as a hitch. Only a
+ * camera that falls behind, as some do in a dim room, hands over to the other one.
+ */
+internal class FramePacer {
+    private var pace: CameraLens? = null
+    private var framesSincePace = 0
+
+    /** Whether the clip gets a frame now that [lens] has delivered one. */
+    fun isDue(lens: CameraLens, primary: CameraLens): Boolean {
+        val pace = pace ?: primary
+        if (lens != pace && ++framesSincePace < MAX_FRAMES_BEHIND) {
+            this.pace = pace
+            return false
+        }
+        this.pace = lens
+        framesSincePace = 0
+        return true
+    }
+
+    private companion object {
+        const val MAX_FRAMES_BEHIND = 2
+    }
+}
+
 /** Sums up how drawing went, once a second. */
 internal class FrameMeter(private val nanoTime: () -> Long = System::nanoTime) {
     private var windowStartNs = nanoTime()

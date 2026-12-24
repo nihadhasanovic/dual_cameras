@@ -8,10 +8,12 @@ import android.hardware.display.DisplayManager
 import android.os.Build
 import android.os.Handler
 import android.os.Looper
+import android.util.Size
 import android.view.Display
 import android.view.Surface
 import io.flutter.view.TextureRegistry
 import java.io.File
+import java.io.IOException
 import java.util.concurrent.Executors
 import java.util.concurrent.RejectedExecutionException
 
@@ -55,12 +57,16 @@ internal class DualCameraSession(
     @Volatile
     private var cameras: Map<CameraLens, LensCamera> = emptyMap()
 
-    /** Only used on the thread of [cameraHandler]. */
+    // The next two are only used on the thread of [cameraHandler].
     private val inputs = mutableMapOf<CameraLens, DualCameraRenderer.CameraInput>()
+    private val history by lazy { OpeningHistory(context) }
     private var onOpened: ((Result<Unit>) -> Unit)? = null
     private val openTimeout = Runnable {
-        fail("camera_error", CameraFailedException("The cameras did not start", isTooMuch = true))
+        fail("camera_error", CameraFailedException("The cameras did not start", isPhonesFault = true))
     }
+
+    /** Only written on the main thread. */
+    @Volatile
     private var isClosed = false
 
     /** Only used on [fileExecutor]. */
@@ -80,8 +86,7 @@ internal class DualCameraSession(
     /** Opens both cameras and calls [onOpened] once both deliver frames, or with what failed. */
     fun open(onOpened: (Result<Unit>) -> Unit) {
         this.onOpened = onOpened
-        mainHandler.postDelayed(openTimeout, OPEN_TIMEOUT_MS)
-        cameraHandler.post { reportFailure(::openCameras) }
+        cameraHandler.post { if (!isClosed) reportFailure(::openCameras) }
     }
 
     private fun openCameras() {
@@ -93,6 +98,9 @@ internal class DualCameraSession(
             LensCamera(manager, id, cameraHandler, ::reportFailure)
         }
         this.cameras = cameras
+        history.onOpening()
+        // Counts from here, as the cameras of the session before may take a while to close.
+        mainHandler.postDelayed(openTimeout, OPEN_TIMEOUT_MS)
         var openCount = 0
         cameras.values.forEach { camera ->
             // Phones want both cameras open before the first one starts.
@@ -103,9 +111,30 @@ internal class DualCameraSession(
     private fun startCameras() {
         cameras.forEach { (lens, camera) ->
             val size = camera.frameSizeFor(config.resolution)
-            renderer.runOnDrawingThread { inputs[lens] = renderer.openInput(lens, size) }
-            inputs[lens]?.let { camera.start(it.surface, size) }
+            val canUseVideoFrames = Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
+                history.canUseVideoFrames
+            camera.start(
+                openInput(lens, size, camera.sensorOrientation.takeIf { canUseVideoFrames }),
+                size,
+                openOtherSurface = {
+                    history.onVideoFramesRefused()
+                    openInput(lens, size)
+                }.takeIf { canUseVideoFrames },
+            )
         }
+    }
+
+    /** Returns the surface for the frames of [lens]. */
+    private fun openInput(
+        lens: CameraLens,
+        size: Size,
+        videoSensorOrientation: Int? = null,
+    ): Surface {
+        renderer.runOnDrawingThread {
+            inputs.remove(lens)?.let { renderer.closeInput(lens, it) }
+            inputs[lens] = renderer.openInput(lens, size, videoSensorOrientation)
+        }
+        return checkNotNull(inputs[lens]) { "Drawing is stuck" }.frames.surface
     }
 
     private fun reportFailure(block: () -> Unit) {
@@ -130,14 +159,20 @@ internal class DualCameraSession(
         cameraOf(CameraLens.BACK).setTorchEnabled(isEnabled)
 
     /** Focuses [lens] on a point of its upright picture, given as fractions of its size. */
-    fun setFocusPoint(lens: CameraLens, x: Float, y: Float) = cameraOf(lens).setFocusPoint(x, y)
+    fun setFocusPoint(lens: CameraLens, x: Float, y: Float) = cameraOf(lens).setFocusPoint(
+        x, y, isMirrored = lens == CameraLens.FRONT && renderer.layout.mirrorFront,
+    )
 
     /** Saves the current picture and calls [onSaved] with the file's path. */
     fun takePhoto(onSaved: (Result<String>) -> Unit) = renderer.takePhoto { photo ->
         runOnFileThread(onSaved) {
             val file = createFile("jpg")
-            file.outputStream().use {
+            val isSaved = file.outputStream().use {
                 photo.getOrThrow().compress(Bitmap.CompressFormat.JPEG, JPEG_QUALITY, it)
+            }
+            if (!isSaved) {
+                file.delete()
+                throw IOException("The photo could not be saved")
             }
             file.path
         }
@@ -161,8 +196,10 @@ internal class DualCameraSession(
                     block = renderer::stopRecording,
                 )
 
-                override fun onError(message: String) =
-                    listener.onError("recording_failed", message)
+                override fun onError(message: String) = runOnFileThread(
+                    onDone = { listener.onError("recording_failed", message) },
+                    block = renderer::stopRecording,
+                )
             },
         )
         try {
@@ -193,15 +230,22 @@ internal class DualCameraSession(
         finishOpening(Result.failure(IllegalStateException("The cameras were closed")))
         renderer.close()
         cameraHandler.post {
-            cameras.values.forEach { it.close() }
-            renderer.runOnDrawingThread {
-                inputs.forEach { (lens, input) -> renderer.closeInput(lens, input) }
+            if (cameras.isEmpty()) return@post finishClosing(onClosed)
+            var openCount = cameras.size
+            cameras.values.forEach { camera ->
+                camera.close { if (--openCount == 0) finishClosing(onClosed) }
             }
-            inputs.clear()
-            mainHandler.post(onClosed)
         }
         fileExecutor.execute { recorder?.discard() }
         fileExecutor.shutdown()
+    }
+
+    private fun finishClosing(onClosed: () -> Unit) {
+        val inputs = inputs.toMap()
+        renderer.runOnDrawingThread {
+            inputs.forEach { (lens, input) -> renderer.closeInput(lens, input) }
+        }
+        mainHandler.post(onClosed)
     }
 
     private fun cameraOf(lens: CameraLens): LensCamera =
@@ -211,6 +255,14 @@ internal class DualCameraSession(
         mainHandler.removeCallbacks(openTimeout)
         val onOpened = onOpened ?: return
         this.onOpened = null
+        val error = outcome.exceptionOrNull()
+        cameraHandler.post {
+            if (error == null) {
+                history.onOpened()
+            } else {
+                history.onFailed((error as? CameraFailedException)?.isPhonesFault == true)
+            }
+        }
         onOpened(outcome)
     }
 
@@ -218,7 +270,6 @@ internal class DualCameraSession(
     private fun fail(code: String, error: Exception) {
         if (isClosed) return
         if (onOpened == null) return listener.onError(code, error.message ?: code)
-        if (error is CameraFailedException && error.isTooMuch) didTwoCamerasFail = true
         finishOpening(Result.failure(error))
     }
 
@@ -241,10 +292,6 @@ internal class DualCameraSession(
         private const val OPEN_TIMEOUT_MS = 5_000L
         private const val JPEG_QUALITY = 95
 
-        /** Whether this phone could not run both cameras when it was tried. */
-        @Volatile
-        private var didTwoCamerasFail = false
-
         /** Whether the phone can open its front and back camera together right now. */
         fun capabilitiesOf(context: Context): CameraCapabilities {
             val manager = context.getSystemService(CameraManager::class.java)
@@ -266,19 +313,19 @@ internal class DualCameraSession(
 
         /** The ids of the front and the back camera to open together, or null. */
         private fun findCameras(context: Context, manager: CameraManager): Map<CameraLens, String>? {
-            if (!isUpright(context)) return null
+            if (!isUpright(context) || OpeningHistory(context).isHopeless) return null
+            // In the phone's order, where its main cameras come first.
+            val cameras = manager.cameraIdList
+                .associateWith(manager::getCameraCharacteristics)
+                .filterValues(LensCamera::isMountedSideways)
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
-                val promised = manager.concurrentCameraIds.firstNotNullOfOrNull { ids ->
-                    pairOf(ids.sorted().associateWith(manager::getCameraCharacteristics))
-                }
+                val promised = manager.concurrentCameraIds
+                    .mapNotNull { ids -> pairOf(cameras.filterKeys { it in ids }) }
+                    .minByOrNull { cameras.keys.indexOf(it.getValue(CameraLens.BACK)) }
                 if (promised != null) return promised
             }
             // Many phones run two good cameras without their maker promising it.
-            if (didTwoCamerasFail) return null
-            return pairOf(
-                manager.cameraIdList.associateWith(manager::getCameraCharacteristics)
-                    .filterValues(LensCamera::isCapable),
-            )
+            return pairOf(cameras.filterValues(LensCamera::isCapable))
         }
 
         private fun pairOf(cameras: Map<String, CameraCharacteristics>): Map<CameraLens, String>? {

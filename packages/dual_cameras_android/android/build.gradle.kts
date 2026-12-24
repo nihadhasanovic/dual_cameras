@@ -47,6 +47,8 @@ android {
 }
 
 dependencies {
+    // Lets OpenGL read the memory a camera writes its frames to.
+    implementation("androidx.graphics:graphics-core:1.0.4")
     testImplementation("junit:junit:4.13.2")
     androidTestImplementation("androidx.test.ext:junit:1.2.1")
     androidTestImplementation("androidx.test:runner:1.6.2")
