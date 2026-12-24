@@ -341,6 +341,10 @@ internal class DualCameraRenderer(
             Color.alpha(borderColor) / 255f,
         )
         GLES20.glUniform1f(uniform("uOpacity"), opacity)
+        GLES20.glUniform1f(
+            uniform("uIsReduced"),
+            if (frame.width() * 2 <= picture.width) 1f else 0f,
+        )
 
         val corner = GLES20.glGetAttribLocation(program, "aCorner")
         GLES20.glEnableVertexAttribArray(corner)
@@ -526,6 +530,8 @@ internal class DualCameraRenderer(
             uniform vec4 uFrame;
             uniform vec2 uCrop;
             varying vec2 vCameraPosition;
+            varying vec2 vPixelAcross;
+            varying vec2 vPixelDown;
             varying highp vec2 vFromCenter;
 
             void main() {
@@ -535,11 +541,14 @@ internal class DualCameraRenderer(
                 vec2 picture = (aCorner - 0.5) * uCrop + 0.5;
                 vCameraPosition =
                     (uCameraMatrix * vec4(picture.x, 1.0 - picture.y, 0.0, 1.0)).xy;
+                vPixelAcross = (uCameraMatrix * vec4(uCrop.x / uFrame.z, 0.0, 0.0, 0.0)).xy;
+                vPixelDown = (uCameraMatrix * vec4(0.0, -uCrop.y / uFrame.w, 0.0, 0.0)).xy;
                 vFromCenter = (aCorner - 0.5) * uFrame.zw;
             }
         """
 
-        // Cuts the frame to a rounded rectangle and draws the border just inside its edge.
+        // Cuts the frame to a rounded rectangle and draws the border just inside its edge. A much
+        // reduced picture flickers unless all of it counts, so a pixel is the mean of nine points.
         const val FRAGMENT_SHADER = """
             #extension GL_OES_EGL_image_external : require
             precision highp float;
@@ -549,8 +558,23 @@ internal class DualCameraRenderer(
             uniform float uBorderWidth;
             uniform vec4 uBorderColor;
             uniform float uOpacity;
+            uniform float uIsReduced;
             varying vec2 vCameraPosition;
+            varying vec2 vPixelAcross;
+            varying vec2 vPixelDown;
             varying highp vec2 vFromCenter;
+
+            vec3 cameraColor() {
+                if (uIsReduced < 0.5) return texture2D(uCamera, vCameraPosition).rgb;
+                vec3 sum = vec3(0.0);
+                for (int row = -1; row <= 1; row++) {
+                    for (int column = -1; column <= 1; column++) {
+                        vec2 offset = float(column) * vPixelAcross + float(row) * vPixelDown;
+                        sum += texture2D(uCamera, vCameraPosition + offset / 3.0).rgb;
+                    }
+                }
+                return sum / 9.0;
+            }
 
             void main() {
                 vec2 corner = abs(vFromCenter) - uFrame.zw * 0.5 + uRadius;
@@ -559,7 +583,7 @@ internal class DualCameraRenderer(
                 float border = uBorderWidth > 0.0
                     ? smoothstep(-0.5, 0.5, edge + uBorderWidth) * uBorderColor.a
                     : 0.0;
-                vec3 color = mix(texture2D(uCamera, vCameraPosition).rgb, uBorderColor.rgb, border);
+                vec3 color = mix(cameraColor(), uBorderColor.rgb, border);
                 gl_FragColor = vec4(color, 1.0) * shape * uOpacity;
             }
         """
