@@ -11,6 +11,16 @@ New:
   widgets.
 * Android phones with two good cameras can use them together, also when their
   maker does not promise it. CameraX refuses those, so Camera2 is used now.
+* On Android 13 and later, phones that halve the frame rate of a preview in a dim
+  room keep 30 frames per second, as they do while recording with one camera.
+* Clips are as good as those of the phone's own camera app: its bit rates, and
+  stereo sound. They keep an even pace when the cameras swap.
+* A much reduced picture, such as a small bubble, does not flicker in clips and
+  photos.
+* A phone that fails to open both cameras three times in a row, or once crashes
+  doing so, counts as unsupported until its system is updated.
+* `DualCameraValue.errorCode` tells a lost camera from a failed recording, whose
+  clip so far can still be fetched.
 * `stopRecording` waits for a recording that is still starting, cameras that
   open after `dispose` are closed again, and late calls cannot reach cameras
   opened after them.

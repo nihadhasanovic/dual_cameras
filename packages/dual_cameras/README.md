@@ -69,10 +69,16 @@ animate them with widgets, and send what it shows with `setLayout`.
   of the app, also those of the `camera` plugin, before `initialize`.
 - Android phones whose maker promises both cameras together are supported, and
   phones with two good cameras (hardware level `FULL` or `LEVEL_3`) that do not
-  promise it. When one of the latter fails to run both, `initialize` throws and
-  `isSupported` is false until the app starts again, so ask it again then.
-- The cameras are asked for a steady 30 frames per second. Some phones still slow
-  one down in the dark, and clips then have as many frames as the main camera.
+  promise it. When one fails to run both, `initialize` throws. After three
+  failures in a row, or a crash while the cameras opened, `isSupported` is false
+  until the phone's system is updated, so ask it again after a failure.
+- The cameras are asked for a steady 30 frames per second. Some phones before
+  Android 13 still slow one down in the dark; the clip then follows the faster
+  one.
+- When a camera stops while in use, e.g. as another app takes it,
+  `value.errorCode` is `camera_error`. End the clip and `dispose`; a new
+  controller can open the cameras again. With `recording_failed` only the clip
+  ended, and `stopRecording` returns what it has.
 - Clips are 1080p unless asked otherwise, or the next smaller size the phone can
   encode while two cameras are open.
 - `maxDuration` ends a clip by itself. `value.isRecording` turns false and
