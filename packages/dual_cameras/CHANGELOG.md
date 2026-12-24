@@ -12,6 +12,7 @@ New:
 * `stopRecording` waits for a recording that is still starting, cameras that
   open after `dispose` are closed again, and late calls cannot reach cameras
   opened after them.
+* `package:dual_cameras/platform_interface.dart`, to fake the cameras in tests.
 
 Fixed on Android:
 

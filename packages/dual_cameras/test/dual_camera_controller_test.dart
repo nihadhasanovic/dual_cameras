@@ -1,7 +1,7 @@
 import 'dart:async';
 
 import 'package:dual_cameras/dual_cameras.dart';
-import 'package:dual_cameras_platform_interface/dual_cameras_platform_interface.dart';
+import 'package:dual_cameras/platform_interface.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter/widgets.dart';
 import 'package:flutter_test/flutter_test.dart';

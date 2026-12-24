@@ -76,6 +76,8 @@ animate them with widgets, and send what it shows with `setLayout`.
   when the clip ended before its first frame.
 - The pictures come upright only while the screen is in its natural orientation;
   otherwise `probeSupport` says `unsupportedOrientation`.
+- To fake the cameras in tests, extend `DualCamerasPlatform` from
+  `package:dual_cameras/platform_interface.dart` and set it as its `instance`.
 - `DualCameraStatsOverlay` shows the frame rate and the drawing time. It needs
   `initialize(reportStats: true)`.
 
