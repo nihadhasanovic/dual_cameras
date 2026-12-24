@@ -1,6 +1,8 @@
 package com.romanslack.dual_cameras_android
 
 import android.content.Context
+import android.media.CamcorderProfile
+import android.media.MediaMetadataRetriever
 import android.media.MediaRecorder
 import android.os.Build
 import android.util.Log
@@ -45,8 +47,11 @@ internal class DualCameraRecorder private constructor(
         try {
             recorder.stop()
         } catch (error: RuntimeException) {
-            file.delete()
-            throw NothingRecordedException(error)
+            // One that failed while recording may still have saved what came before.
+            if (!isPlayable(file)) {
+                file.delete()
+                throw NothingRecordedException(error)
+            }
         } finally {
             recorder.release()
         }
@@ -67,6 +72,7 @@ internal class DualCameraRecorder private constructor(
         private const val FRAME_RATE = 30
         private const val AUDIO_BIT_RATE = 128_000
         private const val AUDIO_SAMPLING_RATE = 48_000
+        private const val AUDIO_CHANNELS = 1
 
         private const val H264_BITS_PER_PIXEL = 0.2
         private const val HEVC_BITS_PER_PIXEL = 0.13
@@ -118,6 +124,30 @@ internal class DualCameraRecorder private constructor(
             }
         }
 
+        private fun isPlayable(file: File): Boolean {
+            val clip = MediaMetadataRetriever()
+            return try {
+                clip.setDataSource(file.path)
+                clip.extractMetadata(MediaMetadataRetriever.METADATA_KEY_HAS_VIDEO) != null
+            } catch (_: RuntimeException) {
+                false
+            } finally {
+                clip.release()
+            }
+        }
+
+        /** How the phone's own camera app records clips of this size, if known. */
+        @Suppress("DEPRECATION")
+        private fun profileOf(resolution: DualResolution): CamcorderProfile? {
+            val quality = when (resolution) {
+                DualResolution.SD480 -> CamcorderProfile.QUALITY_480P
+                DualResolution.HD720 -> CamcorderProfile.QUALITY_720P
+                DualResolution.HD1080 -> CamcorderProfile.QUALITY_1080P
+            }
+            return if (CamcorderProfile.hasProfile(quality)) CamcorderProfile.get(quality) else null
+        }
+
+        /** The least bits for a good picture. */
         fun bitRateFor(codec: VideoCodec, resolution: DualResolution): Int {
             val bitsPerPixel = when (codec) {
                 VideoCodec.H264 -> H264_BITS_PER_PIXEL
@@ -143,11 +173,15 @@ internal class DualCameraRecorder private constructor(
             )
             setVideoSize(resolution.height, resolution.width)
             setVideoFrameRate(FRAME_RATE)
-            setVideoEncodingBitRate(bitRateFor(codec, resolution))
+            val profile = profileOf(resolution)
+            setVideoEncodingBitRate(
+                maxOf(bitRateFor(codec, resolution), profile?.videoBitRate ?: 0),
+            )
             if (settings.hasAudio) {
                 setAudioEncoder(MediaRecorder.AudioEncoder.AAC)
-                setAudioEncodingBitRate(AUDIO_BIT_RATE)
+                setAudioEncodingBitRate(maxOf(AUDIO_BIT_RATE, profile?.audioBitRate ?: 0))
                 setAudioSamplingRate(AUDIO_SAMPLING_RATE)
+                setAudioChannels(profile?.audioChannels ?: AUDIO_CHANNELS)
             }
             setOrientationHint(90)
             if (settings.maxDurationMs > 0) setMaxDuration(settings.maxDurationMs)
