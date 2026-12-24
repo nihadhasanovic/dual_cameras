@@ -189,8 +189,27 @@ void main() {
       ..add(const DualCameraMaxDurationEvent(7));
     await pumpEventQueue();
     expect(camera.value.thermal, ThermalLevel.serious);
+    expect(camera.value.errorCode, 'camera_error');
     expect(camera.value.errorMessage, 'in use');
     expect(camera.value.isRecording, isFalse);
+  });
+
+  test('a recording that failed has ended, but not one whose camera did',
+      () async {
+    await camera.initialize();
+    await camera.startRecording();
+
+    platform.eventController
+        .add(const DualCameraErrorEvent(7, 'camera_error', 'in use'));
+    await pumpEventQueue();
+    expect(camera.value.isRecording, isTrue);
+
+    platform.eventController
+        .add(const DualCameraErrorEvent(7, 'recording_failed', 'disk full'));
+    await pumpEventQueue();
+    expect(camera.value.isRecording, isFalse);
+    expect(camera.value.errorCode, 'recording_failed');
+    expect(await camera.stopRecording(), '/tmp/clip.mp4');
   });
 
   test('calls after dispose fail', () async {

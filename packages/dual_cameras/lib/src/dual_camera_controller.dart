@@ -16,6 +16,7 @@ class DualCameraValue {
     this.isRecording = false,
     this.thermal = ThermalLevel.nominal,
     this.stats,
+    this.errorCode,
     this.errorMessage,
   });
 
@@ -27,7 +28,7 @@ class DualCameraValue {
   final LensInfo? front;
 
   /// Whether a clip is recording. Turns false when the clip reaches its longest
-  /// duration.
+  /// duration, or when the recording fails.
   final bool isRecording;
 
   final ThermalLevel thermal;
@@ -36,7 +37,16 @@ class DualCameraValue {
   /// to report it.
   final FrameStats? stats;
 
-  /// What went wrong last while the cameras were open.
+  /// What went wrong last while the cameras were open:
+  ///
+  /// * `camera_error`: a camera stopped, e.g. as another app took it. Its
+  ///   picture stands still until both are opened again.
+  /// * `drawing_failed`: the same, as the phone could not draw a picture.
+  /// * `recording_failed`: the clip ended, e.g. as the storage is full. What it
+  ///   has so far can be fetched with [DualCameraController.stopRecording].
+  final String? errorCode;
+
+  /// The details of [errorCode], for logs.
   final String? errorMessage;
 
   /// Whether the cameras are open and deliver pictures.
@@ -53,6 +63,7 @@ class DualCameraValue {
     bool? isRecording,
     ThermalLevel? thermal,
     FrameStats? stats,
+    String? errorCode,
     String? errorMessage,
   }) {
     return DualCameraValue(
@@ -62,6 +73,7 @@ class DualCameraValue {
       isRecording: isRecording ?? this.isRecording,
       thermal: thermal ?? this.thermal,
       stats: stats ?? this.stats,
+      errorCode: errorCode ?? this.errorCode,
       errorMessage: errorMessage ?? this.errorMessage,
     );
   }
@@ -220,15 +232,19 @@ class DualCameraController extends ValueNotifier<DualCameraValue> {
   void _onEvent(DualCameraEvent event) {
     if (event.sessionId != _sessionId) return;
     value = switch (event) {
-      DualCameraErrorEvent(:final message) =>
-        value.copyWith(errorMessage: message),
+      DualCameraErrorEvent(:final code, :final message) => value.copyWith(
+          errorCode: code,
+          errorMessage: message,
+          isRecording: code == 'recording_failed' ? false : null,
+        ),
       DualCameraMaxDurationEvent() => value.copyWith(isRecording: false),
       DualCameraThermalEvent(:final level) => value.copyWith(thermal: level),
       DualCameraStatsEvent(:final stats) => value.copyWith(stats: stats),
     };
   }
 
-  /// Closes the cameras. A clip that is still recording is thrown away.
+  /// Closes the cameras; completes once others can open them. A clip that is
+  /// still recording is thrown away.
   @override
   Future<void> dispose() async {
     if (_isDisposed) return;
