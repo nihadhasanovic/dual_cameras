@@ -1,23 +1,23 @@
 name: dual_cameras_android
 description: >-
-  Android implementation of dual_cameras (CameraX/Camera2 +
-  manual GLES compositor + MediaCodec).
-version: 0.1.0
-repository: https://github.com/RomanSlack/dual_cameras/tree/main/packages/dual_cameras_android
-issue_tracker: https://github.com/RomanSlack/dual_cameras/issues
+  Android implementation of dual_cameras (CameraX, OpenGL ES, MediaRecorder).
+version: 0.2.0
+publish_to: none
+repository: https://github.com/nihadhasanovic/dual_cameras/tree/v0.2/packages/dual_cameras_android
 topics:
   - camera
   - video
   - recording
 
 environment:
-  sdk: ^3.5.0
-  flutter: ">=3.24.0"
+  sdk: ^3.6.0
+  flutter: ">=3.29.0"
 
 dependencies:
   flutter:
     sdk: flutter
-  dual_cameras_platform_interface: ^0.1.0
+  dual_cameras_platform_interface:
+    path: ../dual_cameras_platform_interface
 
 dev_dependencies:
   flutter_test:

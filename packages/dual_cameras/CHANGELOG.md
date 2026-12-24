@@ -1,3 +1,39 @@
+## 0.2.0
+
+Fork of 0.1.2. Android only; iOS follows. The API changed.
+
+New:
+
+* The secondary camera can be anywhere, at any size, also moving while a clip
+  records: `DualLayout` takes rectangles, round corners, a border and an opacity.
+* Zoom and focus for each camera, and the torch.
+* Each camera is a Flutter texture of its own, for smooth previews made of
+  widgets.
+* `stopRecording` waits for a recording that is still starting, cameras that
+  open after `dispose` are closed again, and late calls cannot reach cameras
+  opened after them.
+
+Fixed on Android:
+
+* Closing the cameras could crash, as the drawing context went before they had
+  let go of it.
+* Short clips could come back broken or empty as if they were fine. The end of a
+  clip is not cut off anymore, and an empty one is an error.
+* A recording that could not start crashed or was reported as started.
+* `initialize` completed before the cameras were open; now it waits for the first
+  pictures of both, and fails when they do not come.
+* Pictures are turned by what the camera says, not by fixed angles.
+* `maxDuration` was ignored.
+* A bit rate that fits the size, instead of 4 Mbps for all of them, and a smaller
+  size when the phone cannot encode the asked one.
+* Clips keep their sound in step on phones whose cameras count time differently
+  than the microphone.
+* A camera that fails while in use is reported.
+* The preview comes back after the system took its memory.
+
+Removed: the debug channel, the made-up size limits in `CameraCapabilities`, and
+the dropped frames in `FrameStats`, which were not measured.
+
 ## 0.1.2
 
 * Require `dual_cameras_ios` ^0.1.1: crisp full-frame back camera, immediate

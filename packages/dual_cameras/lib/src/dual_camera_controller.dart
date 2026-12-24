@@ -2,6 +2,7 @@ import 'dart:async';
 
 import 'package:dual_cameras_platform_interface/dual_cameras_platform_interface.dart';
 import 'package:flutter/foundation.dart';
+import 'package:flutter/services.dart';
 
 import 'dual_layout.dart';
 
@@ -9,157 +10,231 @@ import 'dual_layout.dart';
 @immutable
 class DualCameraValue {
   const DualCameraValue({
-    required this.isInitialized,
-    required this.isRecording,
-    required this.textureId,
-    required this.capabilities,
-    required this.thermal,
-    required this.stats,
-    required this.errorMessage,
+    required this.layout,
+    this.back,
+    this.front,
+    this.isRecording = false,
+    this.thermal = ThermalLevel.nominal,
+    this.stats,
+    this.errorMessage,
   });
 
-  const DualCameraValue.uninitialized()
-      : isInitialized = false,
-        isRecording = false,
-        textureId = null,
-        capabilities = null,
-        thermal = ThermalLevel.nominal,
-        stats = null,
-        errorMessage = null;
+  /// Where the two cameras sit in the picture.
+  final DualLayout layout;
 
-  final bool isInitialized;
+  /// The open cameras; null until [isInitialized].
+  final LensInfo? back;
+  final LensInfo? front;
+
+  /// Whether a clip is recording. Turns false when the clip reaches its longest
+  /// duration.
   final bool isRecording;
 
-  /// The preview texture id; null until the pipeline is ready.
-  final int? textureId;
-
-  final CameraCapabilities? capabilities;
   final ThermalLevel thermal;
 
-  /// Latest performance telemetry for the debug HUD; null until frames flow.
+  /// How drawing goes; null unless [DualCameraController.initialize] was asked
+  /// to report it.
   final FrameStats? stats;
+
+  /// What went wrong last while the cameras were open.
   final String? errorMessage;
 
+  /// Whether the cameras are open and deliver pictures.
+  bool get isInitialized => back != null && front != null;
+
+  /// The open camera [lens]; null until [isInitialized].
+  LensInfo? operator [](CameraLens lens) =>
+      lens == CameraLens.back ? back : front;
+
   DualCameraValue copyWith({
-    bool? isInitialized,
+    DualLayout? layout,
+    LensInfo? back,
+    LensInfo? front,
     bool? isRecording,
-    int? textureId,
-    CameraCapabilities? capabilities,
     ThermalLevel? thermal,
     FrameStats? stats,
     String? errorMessage,
   }) {
     return DualCameraValue(
-      isInitialized: isInitialized ?? this.isInitialized,
+      layout: layout ?? this.layout,
+      back: back ?? this.back,
+      front: front ?? this.front,
       isRecording: isRecording ?? this.isRecording,
-      textureId: textureId ?? this.textureId,
-      capabilities: capabilities ?? this.capabilities,
       thermal: thermal ?? this.thermal,
       stats: stats ?? this.stats,
-      errorMessage: errorMessage,
+      errorMessage: errorMessage ?? this.errorMessage,
     );
   }
 }
 
-/// Controls a dual-camera (front+back simultaneous) capture session.
+/// Opens the front and the back camera together and records both into one clip
+/// or photo.
 ///
 /// ```dart
-/// final cam = DualCameraController();
-/// if (!await DualCameraController.isSupported()) { /* single-cam fallback */ }
-/// await cam.initialize(layout: DualLayout.pictureInPicture());
-/// // DualCameraPreview(cam) renders the live composite
-/// await cam.startRecording();
-/// final clip = await cam.stopRecording();
-/// await cam.dispose();
+/// if (!await DualCameraController.isSupported()) { /* use one camera */ }
+/// final camera = DualCameraController();
+/// await camera.initialize();
+/// // DualCameraPreview(camera) shows both cameras.
+/// await camera.startRecording();
+/// await camera.swapPrimary();
+/// final clip = await camera.stopRecording();
+/// await camera.dispose();
 /// ```
+///
+/// Only one can be open at a time; opening another one closes it. Close it when
+/// the app goes to the background, and close other cameras of the app first.
+/// Calls that fail throw a [PlatformException].
 class DualCameraController extends ValueNotifier<DualCameraValue> {
-  DualCameraController() : super(const DualCameraValue.uninitialized());
+  DualCameraController({DualLayout? layout})
+      : super(
+          DualCameraValue(layout: layout ?? DualLayout.pictureInPicture()),
+        );
 
-  DualCamerasPlatform get _platform =>
-      DualCamerasPlatform.instance;
-  StreamSubscription<DualCameraEvent>? _eventSub;
+  final DualCamerasPlatform _platform = DualCamerasPlatform.instance;
+  StreamSubscription<DualCameraEvent>? _events;
+  int? _sessionId;
+  Future<void>? _recordingStart;
+  bool _isOpening = false;
+  bool _isDisposed = false;
 
-  /// Probe whether this device can run front+back concurrently without bringing
-  /// the pipeline up. Cheap; safe to call before [initialize].
-  static Future<CameraCapabilities> probeSupport() =>
-      DualCamerasPlatform.instance.probeSupport();
-
-  /// Convenience wrapper over [probeSupport].
-  static Future<bool> isSupported() async =>
-      (await probeSupport()).isSupported;
-
-  /// Bring up the session + compositor and start the live preview.
-  Future<void> initialize({
-    LayoutConfig? layout,
-    DualResolution resolution = DualResolution.hd720,
-    VideoCodec codec = VideoCodec.h264,
-    bool recordAudio = true,
-    Duration maxDuration = Duration.zero,
-  }) async {
-    _eventSub ??= _platform.events.listen(_onEvent);
-    final config = RecordingConfig(
-      layout: layout ?? DualLayout.pictureInPicture(),
-      resolution: resolution,
-      codec: codec,
-      recordAudio: recordAudio,
-      maxDurationMs: maxDuration.inMilliseconds,
-    );
-    final result = await _platform.initialize(config);
-    value = value.copyWith(
-      isInitialized: true,
-      textureId: result.textureId,
-      capabilities: result.capabilities,
-    );
+  /// Checks whether this device can open its front and back camera together,
+  /// without opening them, and why it cannot.
+  static Future<CameraCapabilities> probeSupport() async {
+    try {
+      return await DualCamerasPlatform.instance.probeSupport();
+    } on PlatformException catch (error) {
+      if (error.code != 'channel-error') rethrow;
+      return CameraCapabilities(
+        isSupported: false,
+        reason: UnsupportedReason.unsupportedPlatform,
+      );
+    }
   }
 
+  /// Convenience wrapper over [probeSupport].
+  static Future<bool> isSupported() async => (await probeSupport()).isSupported;
+
+  /// Opens both cameras; completes once both deliver pictures. The camera and,
+  /// with [recordAudio], the microphone permission must be granted. After a
+  /// failure it can be tried again.
+  ///
+  /// With [maxDuration], a clip ends by itself at that length. It still has to
+  /// be fetched with [stopRecording]. [reportStats] fills
+  /// [DualCameraValue.stats].
+  Future<void> initialize({
+    DualResolution resolution = DualResolution.hd1080,
+    VideoCodec codec = VideoCodec.h264,
+    bool recordAudio = true,
+    Duration? maxDuration,
+    bool reportStats = false,
+  }) async {
+    if (_isDisposed || _isOpening || _sessionId != null) {
+      throw StateError('The cameras are open already, or were closed for good');
+    }
+    _isOpening = true;
+    // Listens first, as the first events come right after the cameras open.
+    _events ??= _platform.events.listen(_onEvent);
+    final DualLayout openedLayout = value.layout;
+    final SessionInfo session;
+    try {
+      session = await _platform.initialize(
+        SessionConfig(
+          layout: openedLayout.toMessage(),
+          resolution: resolution,
+          codec: codec,
+          recordAudio: recordAudio,
+          maxDurationMs: maxDuration?.inMilliseconds ?? 0,
+          reportStats: reportStats,
+        ),
+      );
+    } finally {
+      _isOpening = false;
+    }
+    if (_isDisposed) {
+      await _platform.dispose(session.id);
+      throw StateError('The cameras were closed while they opened');
+    }
+    _sessionId = session.id;
+    value = value.copyWith(back: session.back, front: session.front);
+    // Moved while the cameras opened.
+    if (value.layout != openedLayout) await setLayout(value.layout);
+  }
+
+  /// Moves the cameras in the picture, also while recording. Call it for every
+  /// frame of an animation to have the clip show it too.
+  Future<void> setLayout(DualLayout layout) async {
+    value = value.copyWith(layout: layout);
+    final int? sessionId = _sessionId;
+    if (sessionId == null) return;
+    await _platform.setLayout(sessionId, layout.toMessage());
+  }
+
+  /// Lets the two cameras trade places.
+  Future<void> swapPrimary() =>
+      setLayout(value.layout.copyWith(primary: value.layout.secondary));
+
+  /// Zooms [lens], within [LensInfo.minZoom] and [LensInfo.maxZoom].
+  Future<void> setZoom(CameraLens lens, double zoom) =>
+      _platform.setZoom(_openSessionId, lens, zoom);
+
+  /// Focuses [lens] on [point], a fraction of the width and height of its
+  /// texture.
+  Future<void> setFocusPoint(CameraLens lens, Offset point) =>
+      _platform.setFocusPoint(_openSessionId, lens, point.dx, point.dy);
+
+  /// Turns the back camera's torch on or off, whichever camera is
+  /// [DualLayout.primary].
+  Future<void> setTorchEnabled(bool isEnabled) =>
+      _platform.setTorchEnabled(_openSessionId, isEnabled);
+
+  /// Takes a photo laid out like the preview; returns the path of a JPEG.
+  Future<String> takePhoto() => _platform.takePhoto(_openSessionId);
+
   Future<void> startRecording() async {
-    await _platform.startRecording();
+    final Future<void> start = _platform.startRecording(_openSessionId);
+    _recordingStart = start;
+    await start;
+    if (_isDisposed) return;
     value = value.copyWith(isRecording: true);
   }
 
-  /// Stop recording; returns the composited `.mp4` path.
+  /// Ends the clip; returns the path of the .mp4.
+  ///
+  /// Throws a [PlatformException] with the code `nothing_recorded` when it
+  /// ended before it had a frame.
   Future<String> stopRecording() async {
-    final path = await _platform.stopRecording();
-    value = value.copyWith(isRecording: false);
-    return path;
+    // A short press can end before the recording has started.
+    await _recordingStart;
+    try {
+      return await _platform.stopRecording(_openSessionId);
+    } finally {
+      if (!_isDisposed) value = value.copyWith(isRecording: false);
+    }
   }
 
-  /// Capture a composited still; returns the image path.
-  Future<String> takePhoto() => _platform.takePhoto();
-
-  /// Flip which feed is full-frame, live.
-  Future<void> swapPrimary() => _platform.swapPrimary();
-
-  /// Update the layout geometry live.
-  Future<void> setLayout(LayoutConfig layout) => _platform.setLayout(layout);
+  int get _openSessionId =>
+      _sessionId ?? (throw StateError('The cameras are closed'));
 
   void _onEvent(DualCameraEvent event) {
-    switch (event) {
-      case DualCameraReady(:final textureId):
-        value = value.copyWith(isInitialized: true, textureId: textureId);
-      case DualCameraRecordingStarted():
-        value = value.copyWith(isRecording: true);
-      case DualCameraRecordingStopped():
-        value = value.copyWith(isRecording: false);
-      case DualCameraCapabilityChanged(:final capabilities):
-        value = value.copyWith(capabilities: capabilities);
-      case DualCameraThermalEvent(:final level):
-        value = value.copyWith(thermal: level);
-      case DualCameraStatsEvent(:final stats):
-        value = value.copyWith(stats: stats);
-      case DualCameraErrorEvent(:final message):
-        value = value.copyWith(errorMessage: message);
-    }
+    if (event.sessionId != _sessionId) return;
+    value = switch (event) {
+      DualCameraErrorEvent(:final message) =>
+        value.copyWith(errorMessage: message),
+      DualCameraMaxDurationEvent() => value.copyWith(isRecording: false),
+      DualCameraThermalEvent(:final level) => value.copyWith(thermal: level),
+      DualCameraStatsEvent(:final stats) => value.copyWith(stats: stats),
+    };
   }
 
+  /// Closes the cameras. A clip that is still recording is thrown away.
   @override
   Future<void> dispose() async {
-    await _eventSub?.cancel();
-    _eventSub = null;
-    try {
-      await _platform.dispose();
-    } finally {
-      super.dispose();
-    }
+    if (_isDisposed) return;
+    _isDisposed = true;
+    final int? sessionId = _sessionId;
+    _sessionId = null;
+    _events?.cancel();
+    super.dispose();
+    if (sessionId != null) await _platform.dispose(sessionId);
   }
 }

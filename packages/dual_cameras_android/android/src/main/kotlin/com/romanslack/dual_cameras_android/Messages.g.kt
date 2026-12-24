@@ -61,39 +61,9 @@ enum class CameraLens(val raw: Int) {
   }
 }
 
-/** Corner the picture-in-picture inset is anchored to. */
-enum class InsetCorner(val raw: Int) {
-  TOP_LEFT(0),
-  TOP_RIGHT(1),
-  BOTTOM_LEFT(2),
-  BOTTOM_RIGHT(3);
-
-  companion object {
-    fun ofRaw(raw: Int): InsetCorner? {
-      return values().firstOrNull { it.raw == raw }
-    }
-  }
-}
-
-/** Composition layout of the two feeds. */
-enum class DualLayoutMode(val raw: Int) {
-  /** Primary full-frame, secondary as a rounded inset. */
-  PICTURE_IN_PICTURE(0),
-  /** Two equal halves, stacked vertically. */
-  SPLIT_VERTICAL(1),
-  /** Two equal halves, side by side. */
-  SPLIT_HORIZONTAL(2);
-
-  companion object {
-    fun ofRaw(raw: Int): DualLayoutMode? {
-      return values().firstOrNull { it.raw == raw }
-    }
-  }
-}
-
 /**
- * Target capture resolution (the hardware caps this; 720p is the safe ceiling
- * for Android concurrent cameras).
+ * The size of clips and photos, upright. Clips fall back to a smaller size when
+ * the phone cannot encode this one next to two open cameras.
  */
 enum class DualResolution(val raw: Int) {
   SD480(0),
@@ -107,7 +77,7 @@ enum class DualResolution(val raw: Int) {
   }
 }
 
-/** Recorded video codec. */
+/** The video codec to record with. [hevc] falls back to [h264]. */
 enum class VideoCodec(val raw: Int) {
   H264(0),
   HEVC(1);
@@ -133,14 +103,17 @@ enum class ThermalLevel(val raw: Int) {
   }
 }
 
-/** Why a capability probe failed, when it did. */
+/** Why this device cannot open both cameras right now. */
 enum class UnsupportedReason(val raw: Int) {
-  /** The device hardware cannot run front+back concurrently. */
+  /** The device cannot run its front and back camera together. */
   NO_CONCURRENT_CAMERA(0),
-  /** The OS version is too old for the multi-cam API. */
-  OS_TOO_OLD(1),
-  /** Camera permission has not been granted. */
-  PERMISSION_DENIED(2);
+  /**
+   * The screen is turned away from its natural orientation, in which the
+   * pictures come upright.
+   */
+  UNSUPPORTED_ORIENTATION(1),
+  /** There is no implementation for this platform. */
+  UNSUPPORTED_PLATFORM(2);
 
   companion object {
     fun ofRaw(raw: Int): UnsupportedReason? {
@@ -150,113 +123,140 @@ enum class UnsupportedReason(val raw: Int) {
 }
 
 /**
- * Result of probing whether this device can run the dual-camera pipeline.
+ * Whether this device can open its front and back camera together.
  *
  * Generated class from Pigeon that represents data sent in messages.
  */
 data class CameraCapabilities (
   val isSupported: Boolean,
-  /** Max composite width the device can sustain concurrently (null if unknown). */
-  val maxWidth: Long? = null,
-  val maxHeight: Long? = null,
-  /** Populated only when [isSupported] is false. */
+  /** Set only when [isSupported] is false. */
   val reason: UnsupportedReason? = null
 )
  {
   companion object {
     fun fromList(pigeonVar_list: List<Any?>): CameraCapabilities {
       val isSupported = pigeonVar_list[0] as Boolean
-      val maxWidth = pigeonVar_list[1] as Long?
-      val maxHeight = pigeonVar_list[2] as Long?
-      val reason = pigeonVar_list[3] as UnsupportedReason?
-      return CameraCapabilities(isSupported, maxWidth, maxHeight, reason)
+      val reason = pigeonVar_list[1] as UnsupportedReason?
+      return CameraCapabilities(isSupported, reason)
     }
   }
   fun toList(): List<Any?> {
     return listOf(
       isSupported,
-      maxWidth,
-      maxHeight,
       reason,
     )
   }
 }
 
 /**
- * The picture-in-picture / split geometry. Computed once in Dart and applied
- * identically to preview, recording, and stills so they can never drift.
+ * A rectangle in the picture, as fractions of its width and height from its
+ * top left corner. It may reach past the picture.
  *
  * Generated class from Pigeon that represents data sent in messages.
  */
-data class LayoutConfig (
-  val mode: DualLayoutMode,
-  /** Which lens is full-frame (PiP) / first half (split). */
-  val primary: CameraLens,
-  val insetCorner: InsetCorner,
-  /** Inset size as a fraction of the full frame's shorter side (PiP only). */
-  val insetScale: Double,
-  /** Inset corner radius in logical px (PiP only). */
-  val cornerRadius: Double,
-  /** Inset margin from the anchored corner in logical px (PiP only). */
-  val margin: Double,
-  /** Whether the front feed is horizontally mirrored (selfie convention). */
-  val mirrorFront: Boolean,
-  /** PiP inset is a centered circle instead of a rounded rectangle (PiP only). */
-  val circleInset: Boolean
+data class RectMessage (
+  val left: Double,
+  val top: Double,
+  val right: Double,
+  val bottom: Double
 )
  {
   companion object {
-    fun fromList(pigeonVar_list: List<Any?>): LayoutConfig {
-      val mode = pigeonVar_list[0] as DualLayoutMode
-      val primary = pigeonVar_list[1] as CameraLens
-      val insetCorner = pigeonVar_list[2] as InsetCorner
-      val insetScale = pigeonVar_list[3] as Double
-      val cornerRadius = pigeonVar_list[4] as Double
-      val margin = pigeonVar_list[5] as Double
-      val mirrorFront = pigeonVar_list[6] as Boolean
-      val circleInset = pigeonVar_list[7] as Boolean
-      return LayoutConfig(mode, primary, insetCorner, insetScale, cornerRadius, margin, mirrorFront, circleInset)
+    fun fromList(pigeonVar_list: List<Any?>): RectMessage {
+      val left = pigeonVar_list[0] as Double
+      val top = pigeonVar_list[1] as Double
+      val right = pigeonVar_list[2] as Double
+      val bottom = pigeonVar_list[3] as Double
+      return RectMessage(left, top, right, bottom)
     }
   }
   fun toList(): List<Any?> {
     return listOf(
-      mode,
-      primary,
-      insetCorner,
-      insetScale,
-      cornerRadius,
-      margin,
-      mirrorFront,
-      circleInset,
+      left,
+      top,
+      right,
+      bottom,
     )
   }
 }
 
 /**
- * Everything needed to bring the pipeline up.
+ * Where the two cameras sit in the picture.
  *
  * Generated class from Pigeon that represents data sent in messages.
  */
-data class RecordingConfig (
-  val layout: LayoutConfig,
-  val resolution: DualResolution,
-  val codec: VideoCodec,
-  val recordAudio: Boolean,
+data class LayoutMessage (
+  /** The camera drawn first, below the other one. */
+  val primary: CameraLens,
+  val primaryRect: RectMessage,
+  val secondaryRect: RectMessage,
+  /** The secondary camera's corners, as a fraction of the picture's width. */
+  val cornerRadius: Double,
   /**
-   * Hard cap on recording length; 0 = no cap (the ThermalGovernor may still
-   * stop earlier).
+   * The line just inside the secondary camera's edge, as a fraction of the
+   * picture's width.
    */
-  val maxDurationMs: Long
+  val borderWidth: Double,
+  /** ARGB. */
+  val borderColor: Long,
+  /** The secondary camera's opacity. */
+  val opacity: Double,
+  /** Whether the front camera shows and records like a mirror. */
+  val mirrorFront: Boolean
 )
  {
   companion object {
-    fun fromList(pigeonVar_list: List<Any?>): RecordingConfig {
-      val layout = pigeonVar_list[0] as LayoutConfig
+    fun fromList(pigeonVar_list: List<Any?>): LayoutMessage {
+      val primary = pigeonVar_list[0] as CameraLens
+      val primaryRect = pigeonVar_list[1] as RectMessage
+      val secondaryRect = pigeonVar_list[2] as RectMessage
+      val cornerRadius = pigeonVar_list[3] as Double
+      val borderWidth = pigeonVar_list[4] as Double
+      val borderColor = pigeonVar_list[5] as Long
+      val opacity = pigeonVar_list[6] as Double
+      val mirrorFront = pigeonVar_list[7] as Boolean
+      return LayoutMessage(primary, primaryRect, secondaryRect, cornerRadius, borderWidth, borderColor, opacity, mirrorFront)
+    }
+  }
+  fun toList(): List<Any?> {
+    return listOf(
+      primary,
+      primaryRect,
+      secondaryRect,
+      cornerRadius,
+      borderWidth,
+      borderColor,
+      opacity,
+      mirrorFront,
+    )
+  }
+}
+
+/**
+ * Everything needed to open the cameras.
+ *
+ * Generated class from Pigeon that represents data sent in messages.
+ */
+data class SessionConfig (
+  val layout: LayoutMessage,
+  val resolution: DualResolution,
+  val codec: VideoCodec,
+  val recordAudio: Boolean,
+  /** The longest a clip can get; 0 for no limit. */
+  val maxDurationMs: Long,
+  /** Whether to send [DualCameraFlutterApi.onFrameStats]. */
+  val reportStats: Boolean
+)
+ {
+  companion object {
+    fun fromList(pigeonVar_list: List<Any?>): SessionConfig {
+      val layout = pigeonVar_list[0] as LayoutMessage
       val resolution = pigeonVar_list[1] as DualResolution
       val codec = pigeonVar_list[2] as VideoCodec
       val recordAudio = pigeonVar_list[3] as Boolean
       val maxDurationMs = pigeonVar_list[4] as Long
-      return RecordingConfig(layout, resolution, codec, recordAudio, maxDurationMs)
+      val reportStats = pigeonVar_list[5] as Boolean
+      return SessionConfig(layout, resolution, codec, recordAudio, maxDurationMs, reportStats)
     }
   }
   fun toList(): List<Any?> {
@@ -266,65 +266,98 @@ data class RecordingConfig (
       codec,
       recordAudio,
       maxDurationMs,
+      reportStats,
     )
   }
 }
 
 /**
- * Live performance telemetry for the debug HUD (ARCHITECTURE.md §10).
+ * One open camera.
  *
  * Generated class from Pigeon that represents data sent in messages.
  */
-data class FrameStats (
-  /** Composited frames per second over the last window. */
-  val fps: Double,
-  /** Mean GPU composite time in ms over the last window (target < 16). */
-  val compositeMs: Double,
-  /** Frames dropped at the encoder boundary since recording began. */
-  val droppedFrames: Long,
-  val thermal: ThermalLevel
-)
- {
-  companion object {
-    fun fromList(pigeonVar_list: List<Any?>): FrameStats {
-      val fps = pigeonVar_list[0] as Double
-      val compositeMs = pigeonVar_list[1] as Double
-      val droppedFrames = pigeonVar_list[2] as Long
-      val thermal = pigeonVar_list[3] as ThermalLevel
-      return FrameStats(fps, compositeMs, droppedFrames, thermal)
-    }
-  }
-  fun toList(): List<Any?> {
-    return listOf(
-      fps,
-      compositeMs,
-      droppedFrames,
-      thermal,
-    )
-  }
-}
-
-/**
- * Returned by [initialize]; the texture id renders via Flutter's `Texture`.
- *
- * Generated class from Pigeon that represents data sent in messages.
- */
-data class InitResult (
+data class LensInfo (
+  /**
+   * The camera's live picture for Flutter's `Texture`: upright, cut to the
+   * shape of the whole picture (9:16).
+   */
   val textureId: Long,
-  val capabilities: CameraCapabilities
+  val minZoom: Double,
+  val maxZoom: Double,
+  val hasTorch: Boolean
 )
  {
   companion object {
-    fun fromList(pigeonVar_list: List<Any?>): InitResult {
+    fun fromList(pigeonVar_list: List<Any?>): LensInfo {
       val textureId = pigeonVar_list[0] as Long
-      val capabilities = pigeonVar_list[1] as CameraCapabilities
-      return InitResult(textureId, capabilities)
+      val minZoom = pigeonVar_list[1] as Double
+      val maxZoom = pigeonVar_list[2] as Double
+      val hasTorch = pigeonVar_list[3] as Boolean
+      return LensInfo(textureId, minZoom, maxZoom, hasTorch)
     }
   }
   fun toList(): List<Any?> {
     return listOf(
       textureId,
-      capabilities,
+      minZoom,
+      maxZoom,
+      hasTorch,
+    )
+  }
+}
+
+/**
+ * The open cameras. Every other call names them by [id], so a late call for
+ * cameras that are closed cannot reach the ones opened after them.
+ *
+ * Generated class from Pigeon that represents data sent in messages.
+ */
+data class SessionInfo (
+  val id: Long,
+  val back: LensInfo,
+  val front: LensInfo
+)
+ {
+  companion object {
+    fun fromList(pigeonVar_list: List<Any?>): SessionInfo {
+      val id = pigeonVar_list[0] as Long
+      val back = pigeonVar_list[1] as LensInfo
+      val front = pigeonVar_list[2] as LensInfo
+      return SessionInfo(id, back, front)
+    }
+  }
+  fun toList(): List<Any?> {
+    return listOf(
+      id,
+      back,
+      front,
+    )
+  }
+}
+
+/**
+ * How drawing went over the last second.
+ *
+ * Generated class from Pigeon that represents data sent in messages.
+ */
+data class FrameStats (
+  /** Frames of the primary camera drawn per second. */
+  val fps: Double,
+  /** Mean time the drawing thread spent on such a frame, in ms. */
+  val drawMs: Double
+)
+ {
+  companion object {
+    fun fromList(pigeonVar_list: List<Any?>): FrameStats {
+      val fps = pigeonVar_list[0] as Double
+      val drawMs = pigeonVar_list[1] as Double
+      return FrameStats(fps, drawMs)
+    }
+  }
+  fun toList(): List<Any?> {
+    return listOf(
+      fps,
+      drawMs,
     )
   }
 }
@@ -338,57 +371,57 @@ private open class MessagesPigeonCodec : StandardMessageCodec() {
       }
       130.toByte() -> {
         return (readValue(buffer) as Long?)?.let {
-          InsetCorner.ofRaw(it.toInt())
+          DualResolution.ofRaw(it.toInt())
         }
       }
       131.toByte() -> {
         return (readValue(buffer) as Long?)?.let {
-          DualLayoutMode.ofRaw(it.toInt())
+          VideoCodec.ofRaw(it.toInt())
         }
       }
       132.toByte() -> {
         return (readValue(buffer) as Long?)?.let {
-          DualResolution.ofRaw(it.toInt())
+          ThermalLevel.ofRaw(it.toInt())
         }
       }
       133.toByte() -> {
         return (readValue(buffer) as Long?)?.let {
-          VideoCodec.ofRaw(it.toInt())
-        }
-      }
-      134.toByte() -> {
-        return (readValue(buffer) as Long?)?.let {
-          ThermalLevel.ofRaw(it.toInt())
-        }
-      }
-      135.toByte() -> {
-        return (readValue(buffer) as Long?)?.let {
           UnsupportedReason.ofRaw(it.toInt())
         }
       }
-      136.toByte() -> {
+      134.toByte() -> {
         return (readValue(buffer) as? List<Any?>)?.let {
           CameraCapabilities.fromList(it)
         }
       }
+      135.toByte() -> {
+        return (readValue(buffer) as? List<Any?>)?.let {
+          RectMessage.fromList(it)
+        }
+      }
+      136.toByte() -> {
+        return (readValue(buffer) as? List<Any?>)?.let {
+          LayoutMessage.fromList(it)
+        }
+      }
       137.toByte() -> {
         return (readValue(buffer) as? List<Any?>)?.let {
-          LayoutConfig.fromList(it)
+          SessionConfig.fromList(it)
         }
       }
       138.toByte() -> {
         return (readValue(buffer) as? List<Any?>)?.let {
-          RecordingConfig.fromList(it)
+          LensInfo.fromList(it)
         }
       }
       139.toByte() -> {
         return (readValue(buffer) as? List<Any?>)?.let {
-          FrameStats.fromList(it)
+          SessionInfo.fromList(it)
         }
       }
       140.toByte() -> {
         return (readValue(buffer) as? List<Any?>)?.let {
-          InitResult.fromList(it)
+          FrameStats.fromList(it)
         }
       }
       else -> super.readValueOfType(type, buffer)
@@ -400,47 +433,47 @@ private open class MessagesPigeonCodec : StandardMessageCodec() {
         stream.write(129)
         writeValue(stream, value.raw)
       }
-      is InsetCorner -> {
+      is DualResolution -> {
         stream.write(130)
         writeValue(stream, value.raw)
       }
-      is DualLayoutMode -> {
+      is VideoCodec -> {
         stream.write(131)
         writeValue(stream, value.raw)
       }
-      is DualResolution -> {
+      is ThermalLevel -> {
         stream.write(132)
         writeValue(stream, value.raw)
       }
-      is VideoCodec -> {
+      is UnsupportedReason -> {
         stream.write(133)
         writeValue(stream, value.raw)
       }
-      is ThermalLevel -> {
-        stream.write(134)
-        writeValue(stream, value.raw)
-      }
-      is UnsupportedReason -> {
-        stream.write(135)
-        writeValue(stream, value.raw)
-      }
       is CameraCapabilities -> {
+        stream.write(134)
+        writeValue(stream, value.toList())
+      }
+      is RectMessage -> {
+        stream.write(135)
+        writeValue(stream, value.toList())
+      }
+      is LayoutMessage -> {
         stream.write(136)
         writeValue(stream, value.toList())
       }
-      is LayoutConfig -> {
+      is SessionConfig -> {
         stream.write(137)
         writeValue(stream, value.toList())
       }
-      is RecordingConfig -> {
+      is LensInfo -> {
         stream.write(138)
         writeValue(stream, value.toList())
       }
-      is FrameStats -> {
+      is SessionInfo -> {
         stream.write(139)
         writeValue(stream, value.toList())
       }
-      is InitResult -> {
+      is FrameStats -> {
         stream.write(140)
         writeValue(stream, value.toList())
       }
@@ -451,25 +484,33 @@ private open class MessagesPigeonCodec : StandardMessageCodec() {
 
 
 /**
- * Commands: Dart -> native.
+ * Commands: Dart -> native. Each one completes once its work is done.
  *
  * Generated interface from Pigeon that represents a handler of messages from Flutter.
  */
 interface DualCameraHostApi {
-  /** Probe hardware support without bringing the pipeline up. */
+  /** Checks the device without opening a camera. */
   fun probeSupport(callback: (Result<CameraCapabilities>) -> Unit)
-  /** Bring up the session + compositor; returns the preview texture id. */
-  fun initialize(config: RecordingConfig, callback: (Result<InitResult>) -> Unit)
-  fun startRecording(callback: (Result<Unit>) -> Unit)
-  /** Returns the path to the finished composited .mp4. */
-  fun stopRecording(callback: (Result<String>) -> Unit)
-  /** Returns the path to a composited still (JPEG/HEIC). */
-  fun takePhoto(callback: (Result<String>) -> Unit)
-  /** Flip which feed is full-frame, live. */
-  fun swapPrimary(callback: (Result<Unit>) -> Unit)
-  /** Update layout geometry live (e.g. user drags the inset). */
-  fun setLayout(layout: LayoutConfig, callback: (Result<Unit>) -> Unit)
-  fun dispose(callback: (Result<Unit>) -> Unit)
+  /**
+   * Opens both cameras. Completes once both deliver frames, and closes cameras
+   * that were still open.
+   */
+  fun initialize(config: SessionConfig, callback: (Result<SessionInfo>) -> Unit)
+  fun setLayout(sessionId: Long, layout: LayoutMessage, callback: (Result<Unit>) -> Unit)
+  fun setZoom(sessionId: Long, lens: CameraLens, zoom: Double, callback: (Result<Unit>) -> Unit)
+  /**
+   * Focuses on a point of the camera's upright picture, given as fractions of
+   * its width and height.
+   */
+  fun setFocusPoint(sessionId: Long, lens: CameraLens, x: Double, y: Double, callback: (Result<Unit>) -> Unit)
+  /** Turns the back camera's torch on or off. */
+  fun setTorchEnabled(sessionId: Long, isEnabled: Boolean, callback: (Result<Unit>) -> Unit)
+  /** Returns the path of a JPEG laid out like the preview. */
+  fun takePhoto(sessionId: Long, callback: (Result<String>) -> Unit)
+  fun startRecording(sessionId: Long, callback: (Result<Unit>) -> Unit)
+  /** Returns the path of the finished .mp4. */
+  fun stopRecording(sessionId: Long, callback: (Result<String>) -> Unit)
+  fun dispose(sessionId: Long, callback: (Result<Unit>) -> Unit)
 
   companion object {
     /** The codec used by DualCameraHostApi. */
@@ -503,8 +544,111 @@ interface DualCameraHostApi {
         if (api != null) {
           channel.setMessageHandler { message, reply ->
             val args = message as List<Any?>
-            val configArg = args[0] as RecordingConfig
-            api.initialize(configArg) { result: Result<InitResult> ->
+            val configArg = args[0] as SessionConfig
+            api.initialize(configArg) { result: Result<SessionInfo> ->
+              val error = result.exceptionOrNull()
+              if (error != null) {
+                reply.reply(wrapError(error))
+              } else {
+                val data = result.getOrNull()
+                reply.reply(wrapResult(data))
+              }
+            }
+          }
+        } else {
+          channel.setMessageHandler(null)
+        }
+      }
+      run {
+        val channel = BasicMessageChannel<Any?>(binaryMessenger, "dev.flutter.pigeon.dual_cameras_platform_interface.DualCameraHostApi.setLayout$separatedMessageChannelSuffix", codec)
+        if (api != null) {
+          channel.setMessageHandler { message, reply ->
+            val args = message as List<Any?>
+            val sessionIdArg = args[0] as Long
+            val layoutArg = args[1] as LayoutMessage
+            api.setLayout(sessionIdArg, layoutArg) { result: Result<Unit> ->
+              val error = result.exceptionOrNull()
+              if (error != null) {
+                reply.reply(wrapError(error))
+              } else {
+                reply.reply(wrapResult(null))
+              }
+            }
+          }
+        } else {
+          channel.setMessageHandler(null)
+        }
+      }
+      run {
+        val channel = BasicMessageChannel<Any?>(binaryMessenger, "dev.flutter.pigeon.dual_cameras_platform_interface.DualCameraHostApi.setZoom$separatedMessageChannelSuffix", codec)
+        if (api != null) {
+          channel.setMessageHandler { message, reply ->
+            val args = message as List<Any?>
+            val sessionIdArg = args[0] as Long
+            val lensArg = args[1] as CameraLens
+            val zoomArg = args[2] as Double
+            api.setZoom(sessionIdArg, lensArg, zoomArg) { result: Result<Unit> ->
+              val error = result.exceptionOrNull()
+              if (error != null) {
+                reply.reply(wrapError(error))
+              } else {
+                reply.reply(wrapResult(null))
+              }
+            }
+          }
+        } else {
+          channel.setMessageHandler(null)
+        }
+      }
+      run {
+        val channel = BasicMessageChannel<Any?>(binaryMessenger, "dev.flutter.pigeon.dual_cameras_platform_interface.DualCameraHostApi.setFocusPoint$separatedMessageChannelSuffix", codec)
+        if (api != null) {
+          channel.setMessageHandler { message, reply ->
+            val args = message as List<Any?>
+            val sessionIdArg = args[0] as Long
+            val lensArg = args[1] as CameraLens
+            val xArg = args[2] as Double
+            val yArg = args[3] as Double
+            api.setFocusPoint(sessionIdArg, lensArg, xArg, yArg) { result: Result<Unit> ->
+              val error = result.exceptionOrNull()
+              if (error != null) {
+                reply.reply(wrapError(error))
+              } else {
+                reply.reply(wrapResult(null))
+              }
+            }
+          }
+        } else {
+          channel.setMessageHandler(null)
+        }
+      }
+      run {
+        val channel = BasicMessageChannel<Any?>(binaryMessenger, "dev.flutter.pigeon.dual_cameras_platform_interface.DualCameraHostApi.setTorchEnabled$separatedMessageChannelSuffix", codec)
+        if (api != null) {
+          channel.setMessageHandler { message, reply ->
+            val args = message as List<Any?>
+            val sessionIdArg = args[0] as Long
+            val isEnabledArg = args[1] as Boolean
+            api.setTorchEnabled(sessionIdArg, isEnabledArg) { result: Result<Unit> ->
+              val error = result.exceptionOrNull()
+              if (error != null) {
+                reply.reply(wrapError(error))
+              } else {
+                reply.reply(wrapResult(null))
+              }
+            }
+          }
+        } else {
+          channel.setMessageHandler(null)
+        }
+      }
+      run {
+        val channel = BasicMessageChannel<Any?>(binaryMessenger, "dev.flutter.pigeon.dual_cameras_platform_interface.DualCameraHostApi.takePhoto$separatedMessageChannelSuffix", codec)
+        if (api != null) {
+          channel.setMessageHandler { message, reply ->
+            val args = message as List<Any?>
+            val sessionIdArg = args[0] as Long
+            api.takePhoto(sessionIdArg) { result: Result<String> ->
               val error = result.exceptionOrNull()
               if (error != null) {
                 reply.reply(wrapError(error))
@@ -521,8 +665,10 @@ interface DualCameraHostApi {
       run {
         val channel = BasicMessageChannel<Any?>(binaryMessenger, "dev.flutter.pigeon.dual_cameras_platform_interface.DualCameraHostApi.startRecording$separatedMessageChannelSuffix", codec)
         if (api != null) {
-          channel.setMessageHandler { _, reply ->
-            api.startRecording{ result: Result<Unit> ->
+          channel.setMessageHandler { message, reply ->
+            val args = message as List<Any?>
+            val sessionIdArg = args[0] as Long
+            api.startRecording(sessionIdArg) { result: Result<Unit> ->
               val error = result.exceptionOrNull()
               if (error != null) {
                 reply.reply(wrapError(error))
@@ -538,68 +684,16 @@ interface DualCameraHostApi {
       run {
         val channel = BasicMessageChannel<Any?>(binaryMessenger, "dev.flutter.pigeon.dual_cameras_platform_interface.DualCameraHostApi.stopRecording$separatedMessageChannelSuffix", codec)
         if (api != null) {
-          channel.setMessageHandler { _, reply ->
-            api.stopRecording{ result: Result<String> ->
-              val error = result.exceptionOrNull()
-              if (error != null) {
-                reply.reply(wrapError(error))
-              } else {
-                val data = result.getOrNull()
-                reply.reply(wrapResult(data))
-              }
-            }
-          }
-        } else {
-          channel.setMessageHandler(null)
-        }
-      }
-      run {
-        val channel = BasicMessageChannel<Any?>(binaryMessenger, "dev.flutter.pigeon.dual_cameras_platform_interface.DualCameraHostApi.takePhoto$separatedMessageChannelSuffix", codec)
-        if (api != null) {
-          channel.setMessageHandler { _, reply ->
-            api.takePhoto{ result: Result<String> ->
-              val error = result.exceptionOrNull()
-              if (error != null) {
-                reply.reply(wrapError(error))
-              } else {
-                val data = result.getOrNull()
-                reply.reply(wrapResult(data))
-              }
-            }
-          }
-        } else {
-          channel.setMessageHandler(null)
-        }
-      }
-      run {
-        val channel = BasicMessageChannel<Any?>(binaryMessenger, "dev.flutter.pigeon.dual_cameras_platform_interface.DualCameraHostApi.swapPrimary$separatedMessageChannelSuffix", codec)
-        if (api != null) {
-          channel.setMessageHandler { _, reply ->
-            api.swapPrimary{ result: Result<Unit> ->
-              val error = result.exceptionOrNull()
-              if (error != null) {
-                reply.reply(wrapError(error))
-              } else {
-                reply.reply(wrapResult(null))
-              }
-            }
-          }
-        } else {
-          channel.setMessageHandler(null)
-        }
-      }
-      run {
-        val channel = BasicMessageChannel<Any?>(binaryMessenger, "dev.flutter.pigeon.dual_cameras_platform_interface.DualCameraHostApi.setLayout$separatedMessageChannelSuffix", codec)
-        if (api != null) {
           channel.setMessageHandler { message, reply ->
             val args = message as List<Any?>
-            val layoutArg = args[0] as LayoutConfig
-            api.setLayout(layoutArg) { result: Result<Unit> ->
+            val sessionIdArg = args[0] as Long
+            api.stopRecording(sessionIdArg) { result: Result<String> ->
               val error = result.exceptionOrNull()
               if (error != null) {
                 reply.reply(wrapError(error))
               } else {
-                reply.reply(wrapResult(null))
+                val data = result.getOrNull()
+                reply.reply(wrapResult(data))
               }
             }
           }
@@ -610,8 +704,10 @@ interface DualCameraHostApi {
       run {
         val channel = BasicMessageChannel<Any?>(binaryMessenger, "dev.flutter.pigeon.dual_cameras_platform_interface.DualCameraHostApi.dispose$separatedMessageChannelSuffix", codec)
         if (api != null) {
-          channel.setMessageHandler { _, reply ->
-            api.dispose{ result: Result<Unit> ->
+          channel.setMessageHandler { message, reply ->
+            val args = message as List<Any?>
+            val sessionIdArg = args[0] as Long
+            api.dispose(sessionIdArg) { result: Result<Unit> ->
               val error = result.exceptionOrNull()
               if (error != null) {
                 reply.reply(wrapError(error))
@@ -628,7 +724,7 @@ interface DualCameraHostApi {
   }
 }
 /**
- * State + telemetry: native -> Dart.
+ * What happens on its own: native -> Dart.
  *
  * Generated class from Pigeon that represents Flutter messages that can be called from Kotlin.
  */
@@ -639,29 +735,13 @@ class DualCameraFlutterApi(private val binaryMessenger: BinaryMessenger, private
       MessagesPigeonCodec()
     }
   }
-  fun onReady(textureIdArg: Long, callback: (Result<Unit>) -> Unit)
-{
-    val separatedMessageChannelSuffix = if (messageChannelSuffix.isNotEmpty()) ".$messageChannelSuffix" else ""
-    val channelName = "dev.flutter.pigeon.dual_cameras_platform_interface.DualCameraFlutterApi.onReady$separatedMessageChannelSuffix"
-    val channel = BasicMessageChannel<Any?>(binaryMessenger, channelName, codec)
-    channel.send(listOf(textureIdArg)) {
-      if (it is List<*>) {
-        if (it.size > 1) {
-          callback(Result.failure(FlutterError(it[0] as String, it[1] as String, it[2] as String?)))
-        } else {
-          callback(Result.success(Unit))
-        }
-      } else {
-        callback(Result.failure(createConnectionError(channelName)))
-      } 
-    }
-  }
-  fun onError(codeArg: String, messageArg: String, callback: (Result<Unit>) -> Unit)
+  /** A camera or the recording failed while in use. */
+  fun onError(sessionIdArg: Long, codeArg: String, messageArg: String, callback: (Result<Unit>) -> Unit)
 {
     val separatedMessageChannelSuffix = if (messageChannelSuffix.isNotEmpty()) ".$messageChannelSuffix" else ""
     val channelName = "dev.flutter.pigeon.dual_cameras_platform_interface.DualCameraFlutterApi.onError$separatedMessageChannelSuffix"
     val channel = BasicMessageChannel<Any?>(binaryMessenger, channelName, codec)
-    channel.send(listOf(codeArg, messageArg)) {
+    channel.send(listOf(sessionIdArg, codeArg, messageArg)) {
       if (it is List<*>) {
         if (it.size > 1) {
           callback(Result.failure(FlutterError(it[0] as String, it[1] as String, it[2] as String?)))
@@ -673,12 +753,16 @@ class DualCameraFlutterApi(private val binaryMessenger: BinaryMessenger, private
       } 
     }
   }
-  fun onRecordingStarted(callback: (Result<Unit>) -> Unit)
+  /**
+   * The clip reached its longest duration and ended. It still has to be
+   * fetched with [DualCameraHostApi.stopRecording].
+   */
+  fun onMaxDurationReached(sessionIdArg: Long, callback: (Result<Unit>) -> Unit)
 {
     val separatedMessageChannelSuffix = if (messageChannelSuffix.isNotEmpty()) ".$messageChannelSuffix" else ""
-    val channelName = "dev.flutter.pigeon.dual_cameras_platform_interface.DualCameraFlutterApi.onRecordingStarted$separatedMessageChannelSuffix"
+    val channelName = "dev.flutter.pigeon.dual_cameras_platform_interface.DualCameraFlutterApi.onMaxDurationReached$separatedMessageChannelSuffix"
     val channel = BasicMessageChannel<Any?>(binaryMessenger, channelName, codec)
-    channel.send(null) {
+    channel.send(listOf(sessionIdArg)) {
       if (it is List<*>) {
         if (it.size > 1) {
           callback(Result.failure(FlutterError(it[0] as String, it[1] as String, it[2] as String?)))
@@ -690,46 +774,12 @@ class DualCameraFlutterApi(private val binaryMessenger: BinaryMessenger, private
       } 
     }
   }
-  fun onRecordingStopped(pathArg: String, callback: (Result<Unit>) -> Unit)
-{
-    val separatedMessageChannelSuffix = if (messageChannelSuffix.isNotEmpty()) ".$messageChannelSuffix" else ""
-    val channelName = "dev.flutter.pigeon.dual_cameras_platform_interface.DualCameraFlutterApi.onRecordingStopped$separatedMessageChannelSuffix"
-    val channel = BasicMessageChannel<Any?>(binaryMessenger, channelName, codec)
-    channel.send(listOf(pathArg)) {
-      if (it is List<*>) {
-        if (it.size > 1) {
-          callback(Result.failure(FlutterError(it[0] as String, it[1] as String, it[2] as String?)))
-        } else {
-          callback(Result.success(Unit))
-        }
-      } else {
-        callback(Result.failure(createConnectionError(channelName)))
-      } 
-    }
-  }
-  fun onCapabilityChanged(capabilitiesArg: CameraCapabilities, callback: (Result<Unit>) -> Unit)
-{
-    val separatedMessageChannelSuffix = if (messageChannelSuffix.isNotEmpty()) ".$messageChannelSuffix" else ""
-    val channelName = "dev.flutter.pigeon.dual_cameras_platform_interface.DualCameraFlutterApi.onCapabilityChanged$separatedMessageChannelSuffix"
-    val channel = BasicMessageChannel<Any?>(binaryMessenger, channelName, codec)
-    channel.send(listOf(capabilitiesArg)) {
-      if (it is List<*>) {
-        if (it.size > 1) {
-          callback(Result.failure(FlutterError(it[0] as String, it[1] as String, it[2] as String?)))
-        } else {
-          callback(Result.success(Unit))
-        }
-      } else {
-        callback(Result.failure(createConnectionError(channelName)))
-      } 
-    }
-  }
-  fun onThermal(levelArg: ThermalLevel, callback: (Result<Unit>) -> Unit)
+  fun onThermal(sessionIdArg: Long, levelArg: ThermalLevel, callback: (Result<Unit>) -> Unit)
 {
     val separatedMessageChannelSuffix = if (messageChannelSuffix.isNotEmpty()) ".$messageChannelSuffix" else ""
     val channelName = "dev.flutter.pigeon.dual_cameras_platform_interface.DualCameraFlutterApi.onThermal$separatedMessageChannelSuffix"
     val channel = BasicMessageChannel<Any?>(binaryMessenger, channelName, codec)
-    channel.send(listOf(levelArg)) {
+    channel.send(listOf(sessionIdArg, levelArg)) {
       if (it is List<*>) {
         if (it.size > 1) {
           callback(Result.failure(FlutterError(it[0] as String, it[1] as String, it[2] as String?)))
@@ -741,12 +791,12 @@ class DualCameraFlutterApi(private val binaryMessenger: BinaryMessenger, private
       } 
     }
   }
-  fun onFrameStats(statsArg: FrameStats, callback: (Result<Unit>) -> Unit)
+  fun onFrameStats(sessionIdArg: Long, statsArg: FrameStats, callback: (Result<Unit>) -> Unit)
 {
     val separatedMessageChannelSuffix = if (messageChannelSuffix.isNotEmpty()) ".$messageChannelSuffix" else ""
     val channelName = "dev.flutter.pigeon.dual_cameras_platform_interface.DualCameraFlutterApi.onFrameStats$separatedMessageChannelSuffix"
     val channel = BasicMessageChannel<Any?>(binaryMessenger, channelName, codec)
-    channel.send(listOf(statsArg)) {
+    channel.send(listOf(sessionIdArg, statsArg)) {
       if (it is List<*>) {
         if (it.size > 1) {
           callback(Result.failure(FlutterError(it[0] as String, it[1] as String, it[2] as String?)))

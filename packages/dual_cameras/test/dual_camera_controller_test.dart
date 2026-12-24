@@ -2,103 +2,237 @@ import 'dart:async';
 
 import 'package:dual_cameras/dual_cameras.dart';
 import 'package:dual_cameras_platform_interface/dual_cameras_platform_interface.dart';
+import 'package:flutter/services.dart';
+import 'package:flutter/widgets.dart';
 import 'package:flutter_test/flutter_test.dart';
-import 'package:plugin_platform_interface/plugin_platform_interface.dart';
 
-class _FakePlatform extends DualCamerasPlatform
-    with MockPlatformInterfaceMixin {
-  final StreamController<DualCameraEvent> controller =
+/// Two cameras that open when told to and record nothing.
+class _FakePlatform extends DualCamerasPlatform {
+  final StreamController<DualCameraEvent> eventController =
       StreamController<DualCameraEvent>.broadcast();
-  bool recording = false;
+
+  /// While set, opening the cameras waits for it.
+  Completer<void>? opening;
+
+  /// While set, starting a recording waits for it.
+  Completer<void>? recordingStart;
+  Exception? openError;
+  Exception? stopError;
+
+  /// What was asked for, in order.
+  final List<String> calls = [];
+  final List<LayoutMessage> layouts = [];
 
   @override
-  Stream<DualCameraEvent> get events => controller.stream;
+  Stream<DualCameraEvent> get events => eventController.stream;
 
   @override
   Future<CameraCapabilities> probeSupport() async =>
-      CameraCapabilities(isSupported: true, maxWidth: 1280, maxHeight: 720);
+      CameraCapabilities(isSupported: true);
 
   @override
-  Future<InitResult> initialize(RecordingConfig config) async => InitResult(
-        textureId: 42,
-        capabilities: CameraCapabilities(isSupported: true),
-      );
+  Future<SessionInfo> initialize(SessionConfig config) async {
+    calls.add('initialize');
+    layouts.add(config.layout);
+    await opening?.future;
+    final Exception? error = openError;
+    if (error != null) throw error;
+    LensInfo lens(int textureId) => LensInfo(
+          textureId: textureId,
+          minZoom: 1,
+          maxZoom: 4,
+          hasTorch: true,
+        );
+    return SessionInfo(id: 7, back: lens(1), front: lens(2));
+  }
 
   @override
-  Future<void> startRecording() async => recording = true;
+  Future<void> setLayout(int sessionId, LayoutMessage layout) async =>
+      layouts.add(layout);
 
   @override
-  Future<String> stopRecording() async {
-    recording = false;
+  Future<void> startRecording(int sessionId) async {
+    calls.add('start $sessionId');
+    await recordingStart?.future;
+  }
+
+  @override
+  Future<String> stopRecording(int sessionId) async {
+    calls.add('stop $sessionId');
+    final Exception? error = stopError;
+    if (error != null) throw error;
     return '/tmp/clip.mp4';
   }
 
   @override
-  Future<String> takePhoto() async => '/tmp/shot.jpg';
+  Future<String> takePhoto(int sessionId) async => '/tmp/shot.jpg';
 
   @override
-  Future<void> swapPrimary() async {}
-
-  @override
-  Future<void> setLayout(LayoutConfig layout) async {}
-
-  @override
-  Future<void> dispose() async {}
+  Future<void> dispose(int sessionId) async => calls.add('dispose $sessionId');
 }
 
 void main() {
-  late _FakePlatform fake;
+  late _FakePlatform platform;
+  late DualCameraController camera;
 
   setUp(() {
-    fake = _FakePlatform();
-    DualCamerasPlatform.instance = fake;
+    DualCamerasPlatform.instance = platform = _FakePlatform();
+    camera = DualCameraController();
   });
 
-  test('isSupported reflects the platform probe', () async {
-    expect(await DualCameraController.isSupported(), isTrue);
+  test('a platform without an implementation is not supported', () async {
+    TestWidgetsFlutterBinding.ensureInitialized();
+    DualCamerasPlatform.instance = PigeonDualCameras();
+
+    final capabilities = await DualCameraController.probeSupport();
+
+    expect(capabilities.isSupported, isFalse);
+    expect(capabilities.reason, UnsupportedReason.unsupportedPlatform);
   });
 
-  test('initialize publishes the texture id', () async {
-    final cam = DualCameraController();
-    expect(cam.value.isInitialized, isFalse);
-    await cam.initialize(layout: DualLayout.pictureInPicture());
-    expect(cam.value.isInitialized, isTrue);
-    expect(cam.value.textureId, 42);
+  test('is initialized once both cameras are open', () async {
+    expect(camera.value.isInitialized, isFalse);
+
+    await camera.initialize();
+
+    expect(camera.value.isInitialized, isTrue);
+    expect(camera.value[CameraLens.back]!.textureId, 1);
+    expect(camera.value[CameraLens.front]!.textureId, 2);
   });
 
-  test('record / stop toggles state and returns a path', () async {
-    final cam = DualCameraController();
-    await cam.initialize();
-    await cam.startRecording();
-    expect(cam.value.isRecording, isTrue);
-    final path = await cam.stopRecording();
-    expect(path, '/tmp/clip.mp4');
-    expect(cam.value.isRecording, isFalse);
+  test('can be opened again after it failed, but not twice', () async {
+    platform.openError = PlatformException(code: 'in_use');
+    await expectLater(camera.initialize(), throwsA(isA<PlatformException>()));
+    expect(camera.value.isInitialized, isFalse);
+
+    platform.openError = null;
+    await camera.initialize();
+
+    expect(camera.value.isInitialized, isTrue);
+    await expectLater(camera.initialize(), throwsStateError);
   });
 
-  test('events update value (thermal + stats)', () async {
-    final cam = DualCameraController();
-    await cam.initialize();
-    fake.controller.add(const DualCameraThermalEvent(ThermalLevel.serious));
-    fake.controller.add(
-      DualCameraStatsEvent(
-        FrameStats(
-          fps: 30,
-          compositeMs: 9.5,
-          droppedFrames: 0,
-          thermal: ThermalLevel.serious,
-        ),
+  test('closes cameras that open after it was disposed', () async {
+    platform.opening = Completer<void>();
+    final Future<void> opened = camera.initialize();
+    await camera.dispose();
+    platform.opening!.complete();
+
+    await expectLater(opened, throwsStateError);
+    expect(platform.calls, ['initialize', 'dispose 7']);
+  });
+
+  test('a layout set while the cameras open is not lost', () async {
+    platform.opening = Completer<void>();
+    final Future<void> opened = camera.initialize();
+    await camera.setLayout(const DualLayout.splitVertical());
+    platform.opening!.complete();
+    await opened;
+
+    expect(platform.layouts, hasLength(2));
+    expect(platform.layouts.last.primaryRect.bottom, 0.5);
+  });
+
+  test('swapping changes the primary camera and nothing else', () async {
+    await camera.initialize();
+    final DualLayout before = camera.value.layout;
+
+    await camera.swapPrimary();
+
+    expect(camera.value.layout, before.copyWith(primary: CameraLens.front));
+    expect(platform.layouts.last.primary, CameraLens.front);
+  });
+
+  test('a stop waits for the recording to start', () async {
+    await camera.initialize();
+    platform.recordingStart = Completer<void>();
+    final Future<void> started = camera.startRecording();
+    final Future<String> clip = camera.stopRecording();
+    await pumpEventQueue();
+    expect(platform.calls, isNot(contains('stop 7')));
+
+    platform.recordingStart!.complete();
+    await started;
+
+    expect(await clip, '/tmp/clip.mp4');
+    expect(camera.value.isRecording, isFalse);
+  });
+
+  test('is not recording anymore after a stop that failed', () async {
+    await camera.initialize();
+    await camera.startRecording();
+    expect(camera.value.isRecording, isTrue);
+    platform.stopError = PlatformException(code: 'nothing_recorded');
+
+    await expectLater(
+      camera.stopRecording(),
+      throwsA(isA<PlatformException>()),
+    );
+
+    expect(camera.value.isRecording, isFalse);
+  });
+
+  test('follows the events of its own cameras only', () async {
+    await camera.initialize();
+    await camera.startRecording();
+
+    platform.eventController
+      ..add(const DualCameraThermalEvent(6, ThermalLevel.critical))
+      ..add(const DualCameraMaxDurationEvent(6));
+    await pumpEventQueue();
+    expect(camera.value.thermal, ThermalLevel.nominal);
+    expect(camera.value.isRecording, isTrue);
+
+    platform.eventController
+      ..add(const DualCameraThermalEvent(7, ThermalLevel.serious))
+      ..add(const DualCameraErrorEvent(7, 'camera_error', 'in use'))
+      ..add(const DualCameraMaxDurationEvent(7));
+    await pumpEventQueue();
+    expect(camera.value.thermal, ThermalLevel.serious);
+    expect(camera.value.errorMessage, 'in use');
+    expect(camera.value.isRecording, isFalse);
+  });
+
+  test('calls after dispose fail', () async {
+    await camera.initialize();
+    await camera.dispose();
+    await camera.dispose();
+
+    expect(platform.calls, ['initialize', 'dispose 7']);
+    expect(camera.takePhoto, throwsStateError);
+  });
+
+  testWidgets('the preview puts the cameras where the layout says',
+      (tester) async {
+    tester.view.physicalSize = const Size(900, 1600);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.reset);
+    await camera.initialize();
+    await camera.setLayout(
+      const DualLayout(secondaryRect: Rect.fromLTRB(0.5, 0.1, 0.9, 0.325)),
+    );
+    await tester.pumpWidget(
+      Directionality(
+        textDirection: TextDirection.ltr,
+        child: DualCameraPreview(camera),
       ),
     );
-    await Future<void>.delayed(Duration.zero);
-    expect(cam.value.thermal, ThermalLevel.serious);
-    expect(cam.value.stats?.fps, 30);
-    expect(cam.value.stats?.compositeMs, 9.5);
-  });
+    Rect rectOf(int textureId) => tester.getRect(
+          find.ancestor(
+            of: find.byWidgetPredicate(
+              (widget) => widget is Texture && widget.textureId == textureId,
+            ),
+            matching: find.byType(FittedBox),
+          ),
+        );
 
-  test('takePhoto returns a path', () async {
-    final cam = DualCameraController();
-    await cam.initialize();
-    expect(await cam.takePhoto(), '/tmp/shot.jpg');
+    expect(rectOf(1), const Rect.fromLTRB(0, 0, 900, 1600));
+    expect(rectOf(2),
+        rectMoreOrLessEquals(const Rect.fromLTRB(450, 160, 810, 520)));
+
+    await camera.swapPrimary();
+    await tester.pump();
+
+    expect(rectOf(2), const Rect.fromLTRB(0, 0, 900, 1600));
   });
 }

@@ -1,49 +1,37 @@
 import 'messages.g.dart';
 
-/// Events emitted by the native pipeline, surfaced as a broadcast stream on
+/// Something that happened on its own on the native side, sent through
 /// [DualCamerasPlatform.events].
 sealed class DualCameraEvent {
-  const DualCameraEvent();
+  const DualCameraEvent(this.sessionId);
+
+  /// The open cameras it is about, see [SessionInfo.id].
+  final int sessionId;
 }
 
-/// The pipeline is up and the preview texture (id) is producing frames.
-class DualCameraReady extends DualCameraEvent {
-  const DualCameraReady(this.textureId);
-  final int textureId;
-}
-
-/// A non-fatal or fatal error from the native side.
+/// A camera or the recording failed while in use.
 class DualCameraErrorEvent extends DualCameraEvent {
-  const DualCameraErrorEvent(this.code, this.message);
+  const DualCameraErrorEvent(super.sessionId, this.code, this.message);
+
   final String code;
   final String message;
 }
 
-/// Recording has begun.
-class DualCameraRecordingStarted extends DualCameraEvent {
-  const DualCameraRecordingStarted();
-}
-
-/// Recording finished; [path] is the composited .mp4.
-class DualCameraRecordingStopped extends DualCameraEvent {
-  const DualCameraRecordingStopped(this.path);
-  final String path;
-}
-
-/// Capability changed at runtime (e.g. degraded to single-camera fallback).
-class DualCameraCapabilityChanged extends DualCameraEvent {
-  const DualCameraCapabilityChanged(this.capabilities);
-  final CameraCapabilities capabilities;
+/// The clip reached its longest duration and ended.
+class DualCameraMaxDurationEvent extends DualCameraEvent {
+  const DualCameraMaxDurationEvent(super.sessionId);
 }
 
 /// Thermal pressure changed; the app may want to warn or shorten clips.
 class DualCameraThermalEvent extends DualCameraEvent {
-  const DualCameraThermalEvent(this.level);
+  const DualCameraThermalEvent(super.sessionId, this.level);
+
   final ThermalLevel level;
 }
 
-/// Periodic performance telemetry for the debug HUD.
+/// How drawing went over the last second.
 class DualCameraStatsEvent extends DualCameraEvent {
-  const DualCameraStatsEvent(this.stats);
+  const DualCameraStatsEvent(super.sessionId, this.stats);
+
   final FrameStats stats;
 }

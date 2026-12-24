@@ -3,9 +3,9 @@ import 'package:flutter/material.dart';
 
 import 'dual_camera_controller.dart';
 
-/// A debug performance overlay showing live FPS, composite time, dropped
-/// frames, and thermal state (ARCHITECTURE.md §10). Color-codes against the
-/// "lag-free" targets: composite < 16 ms, zero dropped frames.
+/// A debug overlay with the frame rate, the time it takes to draw a frame, red
+/// when over 16 ms, and how hot the phone is. Needs
+/// [DualCameraController.initialize] with `reportStats`.
 class DualCameraStatsOverlay extends StatelessWidget {
   const DualCameraStatsOverlay(this.controller, {super.key});
 
@@ -18,8 +18,7 @@ class DualCameraStatsOverlay extends StatelessWidget {
       builder: (context, value, _) {
         final s = value.stats;
         if (s == null) return const SizedBox.shrink();
-        final overBudget = s.compositeMs > 16;
-        final dropped = s.droppedFrames > 0;
+        final overBudget = s.drawMs > 16;
         return Container(
           padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
           decoration: BoxDecoration(
@@ -38,18 +37,14 @@ class DualCameraStatsOverlay extends StatelessWidget {
                 Text('${s.fps.toStringAsFixed(0)} fps'),
                 const SizedBox(width: 8),
                 Text(
-                  '${s.compositeMs.toStringAsFixed(1)} ms',
-                  style: TextStyle(color: overBudget ? Colors.red : Colors.green),
+                  '${s.drawMs.toStringAsFixed(1)} ms',
+                  style:
+                      TextStyle(color: overBudget ? Colors.red : Colors.green),
                 ),
                 const SizedBox(width: 8),
                 Text(
-                  'drop ${s.droppedFrames}',
-                  style: TextStyle(color: dropped ? Colors.red : Colors.green),
-                ),
-                const SizedBox(width: 8),
-                Text(
-                  s.thermal.name,
-                  style: TextStyle(color: _thermalColor(s.thermal)),
+                  value.thermal.name,
+                  style: TextStyle(color: _thermalColor(value.thermal)),
                 ),
               ],
             ),

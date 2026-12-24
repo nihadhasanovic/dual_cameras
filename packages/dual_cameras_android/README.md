@@ -1,11 +1,12 @@
 # dual_cameras_android
 
-The Android implementation of
-[`dual_cameras`](https://pub.dev/packages/dual_cameras).
+The Android implementation of [`dual_cameras`](../dual_cameras/README.md). An app
+does not need to depend on it directly.
 
-CameraX/Camera2 concurrent capture → a single-GL-thread manual compositor
-(OpenGL ES, SDF rounded PiP + front mirror) → `MediaCodec` surface-input encode
-→ `MediaMuxer`, with `AudioRecord`+AAC and a single-`CLOCK_MONOTONIC` A/V sync.
-
-This package is endorsed by `dual_cameras`; you do not need to depend on
-it directly.
+| File | Does |
+| --- | --- |
+| `DualCamerasPlugin` | Answers the calls from Dart, keeps the one open session |
+| `DualCameraSession` | Opens both cameras with CameraX; zoom, focus, torch, files |
+| `DualCameraRenderer` | Draws each camera into its Flutter texture, and both into clips and photos, on a thread of its own |
+| `DualCameraRecorder` | Records what is drawn, with the microphone, through `MediaRecorder` |
+| `DualCameraLayout` | Sizes, cropping and frame times |

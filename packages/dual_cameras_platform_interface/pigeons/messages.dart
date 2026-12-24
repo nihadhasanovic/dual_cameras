@@ -3,8 +3,11 @@
 // Regenerate with:
 //   dart run pigeon --input pigeons/messages.dart
 //
-// Generated outputs are checked in (lib/src/messages.g.dart and the native
-// files in the android/ios implementation packages).
+// Generated outputs are checked in (lib/src/messages.g.dart and Messages.g.kt in
+// the Android implementation package).
+//
+// The iOS implementation still speaks the 0.1 contract. Add its `swiftOut` back
+// here when it moves to this one.
 import 'package:pigeon/pigeon.dart';
 
 @ConfigurePigeon(
@@ -16,197 +19,208 @@ import 'package:pigeon/pigeon.dart';
     kotlinOptions: KotlinOptions(
       package: 'com.romanslack.dual_cameras_android',
     ),
-    swiftOut: '../dual_cameras_ios/ios/Classes/Messages.g.swift',
   ),
 )
 
 /// Which physical camera a feed comes from.
 enum CameraLens { back, front }
 
-/// Corner the picture-in-picture inset is anchored to.
-enum InsetCorner { topLeft, topRight, bottomLeft, bottomRight }
-
-/// Composition layout of the two feeds.
-enum DualLayoutMode {
-  /// Primary full-frame, secondary as a rounded inset.
-  pictureInPicture,
-
-  /// Two equal halves, stacked vertically.
-  splitVertical,
-
-  /// Two equal halves, side by side.
-  splitHorizontal,
-}
-
-/// Target capture resolution (the hardware caps this; 720p is the safe ceiling
-/// for Android concurrent cameras).
+/// The size of clips and photos, upright. Clips fall back to a smaller size when
+/// the phone cannot encode this one next to two open cameras.
 enum DualResolution { sd480, hd720, hd1080 }
 
-/// Recorded video codec.
+/// The video codec to record with. [hevc] falls back to [h264].
 enum VideoCodec { h264, hevc }
 
 /// Thermal pressure buckets, normalized across platforms.
 enum ThermalLevel { nominal, fair, serious, critical }
 
-/// Why a capability probe failed, when it did.
+/// Why this device cannot open both cameras right now.
 enum UnsupportedReason {
-  /// The device hardware cannot run front+back concurrently.
+  /// The device cannot run its front and back camera together.
   noConcurrentCamera,
 
-  /// The OS version is too old for the multi-cam API.
-  osTooOld,
+  /// The screen is turned away from its natural orientation, in which the
+  /// pictures come upright.
+  unsupportedOrientation,
 
-  /// Camera permission has not been granted.
-  permissionDenied,
+  /// There is no implementation for this platform.
+  unsupportedPlatform,
 }
 
-/// Result of probing whether this device can run the dual-camera pipeline.
+/// Whether this device can open its front and back camera together.
 class CameraCapabilities {
-  CameraCapabilities({
-    required this.isSupported,
-    this.maxWidth,
-    this.maxHeight,
-    this.reason,
-  });
+  CameraCapabilities({required this.isSupported, this.reason});
 
   bool isSupported;
 
-  /// Max composite width the device can sustain concurrently (null if unknown).
-  int? maxWidth;
-  int? maxHeight;
-
-  /// Populated only when [isSupported] is false.
+  /// Set only when [isSupported] is false.
   UnsupportedReason? reason;
 }
 
-/// The picture-in-picture / split geometry. Computed once in Dart and applied
-/// identically to preview, recording, and stills so they can never drift.
-class LayoutConfig {
-  LayoutConfig({
-    required this.mode,
-    required this.primary,
-    required this.insetCorner,
-    required this.insetScale,
-    required this.cornerRadius,
-    required this.margin,
-    required this.mirrorFront,
-    required this.circleInset,
+/// A rectangle in the picture, as fractions of its width and height from its
+/// top left corner. It may reach past the picture.
+class RectMessage {
+  RectMessage({
+    required this.left,
+    required this.top,
+    required this.right,
+    required this.bottom,
   });
 
-  DualLayoutMode mode;
-
-  /// Which lens is full-frame (PiP) / first half (split).
-  CameraLens primary;
-
-  InsetCorner insetCorner;
-
-  /// Inset size as a fraction of the full frame's shorter side (PiP only).
-  double insetScale;
-
-  /// Inset corner radius in logical px (PiP only).
-  double cornerRadius;
-
-  /// Inset margin from the anchored corner in logical px (PiP only).
-  double margin;
-
-  /// Whether the front feed is horizontally mirrored (selfie convention).
-  bool mirrorFront;
-
-  /// PiP inset is a centered circle instead of a rounded rectangle (PiP only).
-  bool circleInset;
+  double left;
+  double top;
+  double right;
+  double bottom;
 }
 
-/// Everything needed to bring the pipeline up.
-class RecordingConfig {
-  RecordingConfig({
+/// Where the two cameras sit in the picture.
+class LayoutMessage {
+  LayoutMessage({
+    required this.primary,
+    required this.primaryRect,
+    required this.secondaryRect,
+    required this.cornerRadius,
+    required this.borderWidth,
+    required this.borderColor,
+    required this.opacity,
+    required this.mirrorFront,
+  });
+
+  /// The camera drawn first, below the other one.
+  CameraLens primary;
+  RectMessage primaryRect;
+  RectMessage secondaryRect;
+
+  /// The secondary camera's corners, as a fraction of the picture's width.
+  double cornerRadius;
+
+  /// The line just inside the secondary camera's edge, as a fraction of the
+  /// picture's width.
+  double borderWidth;
+
+  /// ARGB.
+  int borderColor;
+
+  /// The secondary camera's opacity.
+  double opacity;
+
+  /// Whether the front camera shows and records like a mirror.
+  bool mirrorFront;
+}
+
+/// Everything needed to open the cameras.
+class SessionConfig {
+  SessionConfig({
     required this.layout,
     required this.resolution,
     required this.codec,
     required this.recordAudio,
     required this.maxDurationMs,
+    required this.reportStats,
   });
 
-  LayoutConfig layout;
+  LayoutMessage layout;
   DualResolution resolution;
   VideoCodec codec;
   bool recordAudio;
 
-  /// Hard cap on recording length; 0 = no cap (the ThermalGovernor may still
-  /// stop earlier).
+  /// The longest a clip can get; 0 for no limit.
   int maxDurationMs;
+
+  /// Whether to send [DualCameraFlutterApi.onFrameStats].
+  bool reportStats;
 }
 
-/// Live performance telemetry for the debug HUD (ARCHITECTURE.md §10).
-class FrameStats {
-  FrameStats({
-    required this.fps,
-    required this.compositeMs,
-    required this.droppedFrames,
-    required this.thermal,
+/// One open camera.
+class LensInfo {
+  LensInfo({
+    required this.textureId,
+    required this.minZoom,
+    required this.maxZoom,
+    required this.hasTorch,
   });
 
-  /// Composited frames per second over the last window.
+  /// The camera's live picture for Flutter's `Texture`: upright, cut to the
+  /// shape of the whole picture (9:16).
+  int textureId;
+  double minZoom;
+  double maxZoom;
+  bool hasTorch;
+}
+
+/// The open cameras. Every other call names them by [id], so a late call for
+/// cameras that are closed cannot reach the ones opened after them.
+class SessionInfo {
+  SessionInfo({required this.id, required this.back, required this.front});
+
+  int id;
+  LensInfo back;
+  LensInfo front;
+}
+
+/// How drawing went over the last second.
+class FrameStats {
+  FrameStats({required this.fps, required this.drawMs});
+
+  /// Frames of the primary camera drawn per second.
   double fps;
 
-  /// Mean GPU composite time in ms over the last window (target < 16).
-  double compositeMs;
-
-  /// Frames dropped at the encoder boundary since recording began.
-  int droppedFrames;
-
-  ThermalLevel thermal;
+  /// Mean time the drawing thread spent on such a frame, in ms.
+  double drawMs;
 }
 
-/// Returned by [initialize]; the texture id renders via Flutter's `Texture`.
-class InitResult {
-  InitResult({required this.textureId, required this.capabilities});
-
-  int textureId;
-  CameraCapabilities capabilities;
-}
-
-/// Commands: Dart -> native.
+/// Commands: Dart -> native. Each one completes once its work is done.
 @HostApi()
 abstract class DualCameraHostApi {
-  /// Probe hardware support without bringing the pipeline up.
+  /// Checks the device without opening a camera.
   @async
   CameraCapabilities probeSupport();
 
-  /// Bring up the session + compositor; returns the preview texture id.
+  /// Opens both cameras. Completes once both deliver frames, and closes cameras
+  /// that were still open.
   @async
-  InitResult initialize(RecordingConfig config);
+  SessionInfo initialize(SessionConfig config);
 
   @async
-  void startRecording();
-
-  /// Returns the path to the finished composited .mp4.
-  @async
-  String stopRecording();
-
-  /// Returns the path to a composited still (JPEG/HEIC).
-  @async
-  String takePhoto();
-
-  /// Flip which feed is full-frame, live.
-  @async
-  void swapPrimary();
-
-  /// Update layout geometry live (e.g. user drags the inset).
-  @async
-  void setLayout(LayoutConfig layout);
+  void setLayout(int sessionId, LayoutMessage layout);
 
   @async
-  void dispose();
+  void setZoom(int sessionId, CameraLens lens, double zoom);
+
+  /// Focuses on a point of the camera's upright picture, given as fractions of
+  /// its width and height.
+  @async
+  void setFocusPoint(int sessionId, CameraLens lens, double x, double y);
+
+  /// Turns the back camera's torch on or off.
+  @async
+  void setTorchEnabled(int sessionId, bool isEnabled);
+
+  /// Returns the path of a JPEG laid out like the preview.
+  @async
+  String takePhoto(int sessionId);
+
+  @async
+  void startRecording(int sessionId);
+
+  /// Returns the path of the finished .mp4.
+  @async
+  String stopRecording(int sessionId);
+
+  @async
+  void dispose(int sessionId);
 }
 
-/// State + telemetry: native -> Dart.
+/// What happens on its own: native -> Dart.
 @FlutterApi()
 abstract class DualCameraFlutterApi {
-  void onReady(int textureId);
-  void onError(String code, String message);
-  void onRecordingStarted();
-  void onRecordingStopped(String path);
-  void onCapabilityChanged(CameraCapabilities capabilities);
-  void onThermal(ThermalLevel level);
-  void onFrameStats(FrameStats stats);
+  /// A camera or the recording failed while in use.
+  void onError(int sessionId, String code, String message);
+
+  /// The clip reached its longest duration and ended. It still has to be
+  /// fetched with [DualCameraHostApi.stopRecording].
+  void onMaxDurationReached(int sessionId);
+  void onThermal(int sessionId, ThermalLevel level);
+  void onFrameStats(int sessionId, FrameStats stats);
 }

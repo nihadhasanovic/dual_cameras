@@ -31,33 +31,15 @@ enum CameraLens {
   front,
 }
 
-/// Corner the picture-in-picture inset is anchored to.
-enum InsetCorner {
-  topLeft,
-  topRight,
-  bottomLeft,
-  bottomRight,
-}
-
-/// Composition layout of the two feeds.
-enum DualLayoutMode {
-  /// Primary full-frame, secondary as a rounded inset.
-  pictureInPicture,
-  /// Two equal halves, stacked vertically.
-  splitVertical,
-  /// Two equal halves, side by side.
-  splitHorizontal,
-}
-
-/// Target capture resolution (the hardware caps this; 720p is the safe ceiling
-/// for Android concurrent cameras).
+/// The size of clips and photos, upright. Clips fall back to a smaller size when
+/// the phone cannot encode this one next to two open cameras.
 enum DualResolution {
   sd480,
   hd720,
   hd1080,
 }
 
-/// Recorded video codec.
+/// The video codec to record with. [hevc] falls back to [h264].
 enum VideoCodec {
   h264,
   hevc,
@@ -71,40 +53,32 @@ enum ThermalLevel {
   critical,
 }
 
-/// Why a capability probe failed, when it did.
+/// Why this device cannot open both cameras right now.
 enum UnsupportedReason {
-  /// The device hardware cannot run front+back concurrently.
+  /// The device cannot run its front and back camera together.
   noConcurrentCamera,
-  /// The OS version is too old for the multi-cam API.
-  osTooOld,
-  /// Camera permission has not been granted.
-  permissionDenied,
+  /// The screen is turned away from its natural orientation, in which the
+  /// pictures come upright.
+  unsupportedOrientation,
+  /// There is no implementation for this platform.
+  unsupportedPlatform,
 }
 
-/// Result of probing whether this device can run the dual-camera pipeline.
+/// Whether this device can open its front and back camera together.
 class CameraCapabilities {
   CameraCapabilities({
     required this.isSupported,
-    this.maxWidth,
-    this.maxHeight,
     this.reason,
   });
 
   bool isSupported;
 
-  /// Max composite width the device can sustain concurrently (null if unknown).
-  int? maxWidth;
-
-  int? maxHeight;
-
-  /// Populated only when [isSupported] is false.
+  /// Set only when [isSupported] is false.
   UnsupportedReason? reason;
 
   Object encode() {
     return <Object?>[
       isSupported,
-      maxWidth,
-      maxHeight,
       reason,
     ];
   }
@@ -113,88 +87,125 @@ class CameraCapabilities {
     result as List<Object?>;
     return CameraCapabilities(
       isSupported: result[0]! as bool,
-      maxWidth: result[1] as int?,
-      maxHeight: result[2] as int?,
-      reason: result[3] as UnsupportedReason?,
+      reason: result[1] as UnsupportedReason?,
     );
   }
 }
 
-/// The picture-in-picture / split geometry. Computed once in Dart and applied
-/// identically to preview, recording, and stills so they can never drift.
-class LayoutConfig {
-  LayoutConfig({
-    required this.mode,
-    required this.primary,
-    required this.insetCorner,
-    required this.insetScale,
-    required this.cornerRadius,
-    required this.margin,
-    required this.mirrorFront,
-    required this.circleInset,
+/// A rectangle in the picture, as fractions of its width and height from its
+/// top left corner. It may reach past the picture.
+class RectMessage {
+  RectMessage({
+    required this.left,
+    required this.top,
+    required this.right,
+    required this.bottom,
   });
 
-  DualLayoutMode mode;
+  double left;
 
-  /// Which lens is full-frame (PiP) / first half (split).
-  CameraLens primary;
+  double top;
 
-  InsetCorner insetCorner;
+  double right;
 
-  /// Inset size as a fraction of the full frame's shorter side (PiP only).
-  double insetScale;
-
-  /// Inset corner radius in logical px (PiP only).
-  double cornerRadius;
-
-  /// Inset margin from the anchored corner in logical px (PiP only).
-  double margin;
-
-  /// Whether the front feed is horizontally mirrored (selfie convention).
-  bool mirrorFront;
-
-  /// PiP inset is a centered circle instead of a rounded rectangle (PiP only).
-  bool circleInset;
+  double bottom;
 
   Object encode() {
     return <Object?>[
-      mode,
-      primary,
-      insetCorner,
-      insetScale,
-      cornerRadius,
-      margin,
-      mirrorFront,
-      circleInset,
+      left,
+      top,
+      right,
+      bottom,
     ];
   }
 
-  static LayoutConfig decode(Object result) {
+  static RectMessage decode(Object result) {
     result as List<Object?>;
-    return LayoutConfig(
-      mode: result[0]! as DualLayoutMode,
-      primary: result[1]! as CameraLens,
-      insetCorner: result[2]! as InsetCorner,
-      insetScale: result[3]! as double,
-      cornerRadius: result[4]! as double,
-      margin: result[5]! as double,
-      mirrorFront: result[6]! as bool,
-      circleInset: result[7]! as bool,
+    return RectMessage(
+      left: result[0]! as double,
+      top: result[1]! as double,
+      right: result[2]! as double,
+      bottom: result[3]! as double,
     );
   }
 }
 
-/// Everything needed to bring the pipeline up.
-class RecordingConfig {
-  RecordingConfig({
+/// Where the two cameras sit in the picture.
+class LayoutMessage {
+  LayoutMessage({
+    required this.primary,
+    required this.primaryRect,
+    required this.secondaryRect,
+    required this.cornerRadius,
+    required this.borderWidth,
+    required this.borderColor,
+    required this.opacity,
+    required this.mirrorFront,
+  });
+
+  /// The camera drawn first, below the other one.
+  CameraLens primary;
+
+  RectMessage primaryRect;
+
+  RectMessage secondaryRect;
+
+  /// The secondary camera's corners, as a fraction of the picture's width.
+  double cornerRadius;
+
+  /// The line just inside the secondary camera's edge, as a fraction of the
+  /// picture's width.
+  double borderWidth;
+
+  /// ARGB.
+  int borderColor;
+
+  /// The secondary camera's opacity.
+  double opacity;
+
+  /// Whether the front camera shows and records like a mirror.
+  bool mirrorFront;
+
+  Object encode() {
+    return <Object?>[
+      primary,
+      primaryRect,
+      secondaryRect,
+      cornerRadius,
+      borderWidth,
+      borderColor,
+      opacity,
+      mirrorFront,
+    ];
+  }
+
+  static LayoutMessage decode(Object result) {
+    result as List<Object?>;
+    return LayoutMessage(
+      primary: result[0]! as CameraLens,
+      primaryRect: result[1]! as RectMessage,
+      secondaryRect: result[2]! as RectMessage,
+      cornerRadius: result[3]! as double,
+      borderWidth: result[4]! as double,
+      borderColor: result[5]! as int,
+      opacity: result[6]! as double,
+      mirrorFront: result[7]! as bool,
+    );
+  }
+}
+
+/// Everything needed to open the cameras.
+class SessionConfig {
+  SessionConfig({
     required this.layout,
     required this.resolution,
     required this.codec,
     required this.recordAudio,
     required this.maxDurationMs,
+    required this.reportStats,
   });
 
-  LayoutConfig layout;
+  LayoutMessage layout;
 
   DualResolution resolution;
 
@@ -202,9 +213,11 @@ class RecordingConfig {
 
   bool recordAudio;
 
-  /// Hard cap on recording length; 0 = no cap (the ThermalGovernor may still
-  /// stop earlier).
+  /// The longest a clip can get; 0 for no limit.
   int maxDurationMs;
+
+  /// Whether to send [DualCameraFlutterApi.onFrameStats].
+  bool reportStats;
 
   Object encode() {
     return <Object?>[
@@ -213,47 +226,112 @@ class RecordingConfig {
       codec,
       recordAudio,
       maxDurationMs,
+      reportStats,
     ];
   }
 
-  static RecordingConfig decode(Object result) {
+  static SessionConfig decode(Object result) {
     result as List<Object?>;
-    return RecordingConfig(
-      layout: result[0]! as LayoutConfig,
+    return SessionConfig(
+      layout: result[0]! as LayoutMessage,
       resolution: result[1]! as DualResolution,
       codec: result[2]! as VideoCodec,
       recordAudio: result[3]! as bool,
       maxDurationMs: result[4]! as int,
+      reportStats: result[5]! as bool,
     );
   }
 }
 
-/// Live performance telemetry for the debug HUD (ARCHITECTURE.md §10).
+/// One open camera.
+class LensInfo {
+  LensInfo({
+    required this.textureId,
+    required this.minZoom,
+    required this.maxZoom,
+    required this.hasTorch,
+  });
+
+  /// The camera's live picture for Flutter's `Texture`: upright, cut to the
+  /// shape of the whole picture (9:16).
+  int textureId;
+
+  double minZoom;
+
+  double maxZoom;
+
+  bool hasTorch;
+
+  Object encode() {
+    return <Object?>[
+      textureId,
+      minZoom,
+      maxZoom,
+      hasTorch,
+    ];
+  }
+
+  static LensInfo decode(Object result) {
+    result as List<Object?>;
+    return LensInfo(
+      textureId: result[0]! as int,
+      minZoom: result[1]! as double,
+      maxZoom: result[2]! as double,
+      hasTorch: result[3]! as bool,
+    );
+  }
+}
+
+/// The open cameras. Every other call names them by [id], so a late call for
+/// cameras that are closed cannot reach the ones opened after them.
+class SessionInfo {
+  SessionInfo({
+    required this.id,
+    required this.back,
+    required this.front,
+  });
+
+  int id;
+
+  LensInfo back;
+
+  LensInfo front;
+
+  Object encode() {
+    return <Object?>[
+      id,
+      back,
+      front,
+    ];
+  }
+
+  static SessionInfo decode(Object result) {
+    result as List<Object?>;
+    return SessionInfo(
+      id: result[0]! as int,
+      back: result[1]! as LensInfo,
+      front: result[2]! as LensInfo,
+    );
+  }
+}
+
+/// How drawing went over the last second.
 class FrameStats {
   FrameStats({
     required this.fps,
-    required this.compositeMs,
-    required this.droppedFrames,
-    required this.thermal,
+    required this.drawMs,
   });
 
-  /// Composited frames per second over the last window.
+  /// Frames of the primary camera drawn per second.
   double fps;
 
-  /// Mean GPU composite time in ms over the last window (target < 16).
-  double compositeMs;
-
-  /// Frames dropped at the encoder boundary since recording began.
-  int droppedFrames;
-
-  ThermalLevel thermal;
+  /// Mean time the drawing thread spent on such a frame, in ms.
+  double drawMs;
 
   Object encode() {
     return <Object?>[
       fps,
-      compositeMs,
-      droppedFrames,
-      thermal,
+      drawMs,
     ];
   }
 
@@ -261,36 +339,7 @@ class FrameStats {
     result as List<Object?>;
     return FrameStats(
       fps: result[0]! as double,
-      compositeMs: result[1]! as double,
-      droppedFrames: result[2]! as int,
-      thermal: result[3]! as ThermalLevel,
-    );
-  }
-}
-
-/// Returned by [initialize]; the texture id renders via Flutter's `Texture`.
-class InitResult {
-  InitResult({
-    required this.textureId,
-    required this.capabilities,
-  });
-
-  int textureId;
-
-  CameraCapabilities capabilities;
-
-  Object encode() {
-    return <Object?>[
-      textureId,
-      capabilities,
-    ];
-  }
-
-  static InitResult decode(Object result) {
-    result as List<Object?>;
-    return InitResult(
-      textureId: result[0]! as int,
-      capabilities: result[1]! as CameraCapabilities,
+      drawMs: result[1]! as double,
     );
   }
 }
@@ -306,37 +355,37 @@ class _PigeonCodec extends StandardMessageCodec {
     }    else if (value is CameraLens) {
       buffer.putUint8(129);
       writeValue(buffer, value.index);
-    }    else if (value is InsetCorner) {
+    }    else if (value is DualResolution) {
       buffer.putUint8(130);
       writeValue(buffer, value.index);
-    }    else if (value is DualLayoutMode) {
+    }    else if (value is VideoCodec) {
       buffer.putUint8(131);
       writeValue(buffer, value.index);
-    }    else if (value is DualResolution) {
+    }    else if (value is ThermalLevel) {
       buffer.putUint8(132);
       writeValue(buffer, value.index);
-    }    else if (value is VideoCodec) {
+    }    else if (value is UnsupportedReason) {
       buffer.putUint8(133);
       writeValue(buffer, value.index);
-    }    else if (value is ThermalLevel) {
-      buffer.putUint8(134);
-      writeValue(buffer, value.index);
-    }    else if (value is UnsupportedReason) {
-      buffer.putUint8(135);
-      writeValue(buffer, value.index);
     }    else if (value is CameraCapabilities) {
+      buffer.putUint8(134);
+      writeValue(buffer, value.encode());
+    }    else if (value is RectMessage) {
+      buffer.putUint8(135);
+      writeValue(buffer, value.encode());
+    }    else if (value is LayoutMessage) {
       buffer.putUint8(136);
       writeValue(buffer, value.encode());
-    }    else if (value is LayoutConfig) {
+    }    else if (value is SessionConfig) {
       buffer.putUint8(137);
       writeValue(buffer, value.encode());
-    }    else if (value is RecordingConfig) {
+    }    else if (value is LensInfo) {
       buffer.putUint8(138);
       writeValue(buffer, value.encode());
-    }    else if (value is FrameStats) {
+    }    else if (value is SessionInfo) {
       buffer.putUint8(139);
       writeValue(buffer, value.encode());
-    }    else if (value is InitResult) {
+    }    else if (value is FrameStats) {
       buffer.putUint8(140);
       writeValue(buffer, value.encode());
     } else {
@@ -352,39 +401,37 @@ class _PigeonCodec extends StandardMessageCodec {
         return value == null ? null : CameraLens.values[value];
       case 130: 
         final int? value = readValue(buffer) as int?;
-        return value == null ? null : InsetCorner.values[value];
+        return value == null ? null : DualResolution.values[value];
       case 131: 
         final int? value = readValue(buffer) as int?;
-        return value == null ? null : DualLayoutMode.values[value];
+        return value == null ? null : VideoCodec.values[value];
       case 132: 
         final int? value = readValue(buffer) as int?;
-        return value == null ? null : DualResolution.values[value];
+        return value == null ? null : ThermalLevel.values[value];
       case 133: 
         final int? value = readValue(buffer) as int?;
-        return value == null ? null : VideoCodec.values[value];
-      case 134: 
-        final int? value = readValue(buffer) as int?;
-        return value == null ? null : ThermalLevel.values[value];
-      case 135: 
-        final int? value = readValue(buffer) as int?;
         return value == null ? null : UnsupportedReason.values[value];
-      case 136: 
+      case 134: 
         return CameraCapabilities.decode(readValue(buffer)!);
+      case 135: 
+        return RectMessage.decode(readValue(buffer)!);
+      case 136: 
+        return LayoutMessage.decode(readValue(buffer)!);
       case 137: 
-        return LayoutConfig.decode(readValue(buffer)!);
+        return SessionConfig.decode(readValue(buffer)!);
       case 138: 
-        return RecordingConfig.decode(readValue(buffer)!);
+        return LensInfo.decode(readValue(buffer)!);
       case 139: 
-        return FrameStats.decode(readValue(buffer)!);
+        return SessionInfo.decode(readValue(buffer)!);
       case 140: 
-        return InitResult.decode(readValue(buffer)!);
+        return FrameStats.decode(readValue(buffer)!);
       default:
         return super.readValueOfType(type, buffer);
     }
   }
 }
 
-/// Commands: Dart -> native.
+/// Commands: Dart -> native. Each one completes once its work is done.
 class DualCameraHostApi {
   /// Constructor for [DualCameraHostApi].  The [binaryMessenger] named argument is
   /// available for dependency injection.  If it is left null, the default
@@ -398,7 +445,7 @@ class DualCameraHostApi {
 
   final String pigeonVar_messageChannelSuffix;
 
-  /// Probe hardware support without bringing the pipeline up.
+  /// Checks the device without opening a camera.
   Future<CameraCapabilities> probeSupport() async {
     final String pigeonVar_channelName = 'dev.flutter.pigeon.dual_cameras_platform_interface.DualCameraHostApi.probeSupport$pigeonVar_messageChannelSuffix';
     final BasicMessageChannel<Object?> pigeonVar_channel = BasicMessageChannel<Object?>(
@@ -426,8 +473,9 @@ class DualCameraHostApi {
     }
   }
 
-  /// Bring up the session + compositor; returns the preview texture id.
-  Future<InitResult> initialize(RecordingConfig config) async {
+  /// Opens both cameras. Completes once both deliver frames, and closes cameras
+  /// that were still open.
+  Future<SessionInfo> initialize(SessionConfig config) async {
     final String pigeonVar_channelName = 'dev.flutter.pigeon.dual_cameras_platform_interface.DualCameraHostApi.initialize$pigeonVar_messageChannelSuffix';
     final BasicMessageChannel<Object?> pigeonVar_channel = BasicMessageChannel<Object?>(
       pigeonVar_channelName,
@@ -450,113 +498,11 @@ class DualCameraHostApi {
         message: 'Host platform returned null value for non-null return value.',
       );
     } else {
-      return (pigeonVar_replyList[0] as InitResult?)!;
+      return (pigeonVar_replyList[0] as SessionInfo?)!;
     }
   }
 
-  Future<void> startRecording() async {
-    final String pigeonVar_channelName = 'dev.flutter.pigeon.dual_cameras_platform_interface.DualCameraHostApi.startRecording$pigeonVar_messageChannelSuffix';
-    final BasicMessageChannel<Object?> pigeonVar_channel = BasicMessageChannel<Object?>(
-      pigeonVar_channelName,
-      pigeonChannelCodec,
-      binaryMessenger: pigeonVar_binaryMessenger,
-    );
-    final List<Object?>? pigeonVar_replyList =
-        await pigeonVar_channel.send(null) as List<Object?>?;
-    if (pigeonVar_replyList == null) {
-      throw _createConnectionError(pigeonVar_channelName);
-    } else if (pigeonVar_replyList.length > 1) {
-      throw PlatformException(
-        code: pigeonVar_replyList[0]! as String,
-        message: pigeonVar_replyList[1] as String?,
-        details: pigeonVar_replyList[2],
-      );
-    } else {
-      return;
-    }
-  }
-
-  /// Returns the path to the finished composited .mp4.
-  Future<String> stopRecording() async {
-    final String pigeonVar_channelName = 'dev.flutter.pigeon.dual_cameras_platform_interface.DualCameraHostApi.stopRecording$pigeonVar_messageChannelSuffix';
-    final BasicMessageChannel<Object?> pigeonVar_channel = BasicMessageChannel<Object?>(
-      pigeonVar_channelName,
-      pigeonChannelCodec,
-      binaryMessenger: pigeonVar_binaryMessenger,
-    );
-    final List<Object?>? pigeonVar_replyList =
-        await pigeonVar_channel.send(null) as List<Object?>?;
-    if (pigeonVar_replyList == null) {
-      throw _createConnectionError(pigeonVar_channelName);
-    } else if (pigeonVar_replyList.length > 1) {
-      throw PlatformException(
-        code: pigeonVar_replyList[0]! as String,
-        message: pigeonVar_replyList[1] as String?,
-        details: pigeonVar_replyList[2],
-      );
-    } else if (pigeonVar_replyList[0] == null) {
-      throw PlatformException(
-        code: 'null-error',
-        message: 'Host platform returned null value for non-null return value.',
-      );
-    } else {
-      return (pigeonVar_replyList[0] as String?)!;
-    }
-  }
-
-  /// Returns the path to a composited still (JPEG/HEIC).
-  Future<String> takePhoto() async {
-    final String pigeonVar_channelName = 'dev.flutter.pigeon.dual_cameras_platform_interface.DualCameraHostApi.takePhoto$pigeonVar_messageChannelSuffix';
-    final BasicMessageChannel<Object?> pigeonVar_channel = BasicMessageChannel<Object?>(
-      pigeonVar_channelName,
-      pigeonChannelCodec,
-      binaryMessenger: pigeonVar_binaryMessenger,
-    );
-    final List<Object?>? pigeonVar_replyList =
-        await pigeonVar_channel.send(null) as List<Object?>?;
-    if (pigeonVar_replyList == null) {
-      throw _createConnectionError(pigeonVar_channelName);
-    } else if (pigeonVar_replyList.length > 1) {
-      throw PlatformException(
-        code: pigeonVar_replyList[0]! as String,
-        message: pigeonVar_replyList[1] as String?,
-        details: pigeonVar_replyList[2],
-      );
-    } else if (pigeonVar_replyList[0] == null) {
-      throw PlatformException(
-        code: 'null-error',
-        message: 'Host platform returned null value for non-null return value.',
-      );
-    } else {
-      return (pigeonVar_replyList[0] as String?)!;
-    }
-  }
-
-  /// Flip which feed is full-frame, live.
-  Future<void> swapPrimary() async {
-    final String pigeonVar_channelName = 'dev.flutter.pigeon.dual_cameras_platform_interface.DualCameraHostApi.swapPrimary$pigeonVar_messageChannelSuffix';
-    final BasicMessageChannel<Object?> pigeonVar_channel = BasicMessageChannel<Object?>(
-      pigeonVar_channelName,
-      pigeonChannelCodec,
-      binaryMessenger: pigeonVar_binaryMessenger,
-    );
-    final List<Object?>? pigeonVar_replyList =
-        await pigeonVar_channel.send(null) as List<Object?>?;
-    if (pigeonVar_replyList == null) {
-      throw _createConnectionError(pigeonVar_channelName);
-    } else if (pigeonVar_replyList.length > 1) {
-      throw PlatformException(
-        code: pigeonVar_replyList[0]! as String,
-        message: pigeonVar_replyList[1] as String?,
-        details: pigeonVar_replyList[2],
-      );
-    } else {
-      return;
-    }
-  }
-
-  /// Update layout geometry live (e.g. user drags the inset).
-  Future<void> setLayout(LayoutConfig layout) async {
+  Future<void> setLayout(int sessionId, LayoutMessage layout) async {
     final String pigeonVar_channelName = 'dev.flutter.pigeon.dual_cameras_platform_interface.DualCameraHostApi.setLayout$pigeonVar_messageChannelSuffix';
     final BasicMessageChannel<Object?> pigeonVar_channel = BasicMessageChannel<Object?>(
       pigeonVar_channelName,
@@ -564,7 +510,7 @@ class DualCameraHostApi {
       binaryMessenger: pigeonVar_binaryMessenger,
     );
     final List<Object?>? pigeonVar_replyList =
-        await pigeonVar_channel.send(<Object?>[layout]) as List<Object?>?;
+        await pigeonVar_channel.send(<Object?>[sessionId, layout]) as List<Object?>?;
     if (pigeonVar_replyList == null) {
       throw _createConnectionError(pigeonVar_channelName);
     } else if (pigeonVar_replyList.length > 1) {
@@ -578,7 +524,154 @@ class DualCameraHostApi {
     }
   }
 
-  Future<void> dispose() async {
+  Future<void> setZoom(int sessionId, CameraLens lens, double zoom) async {
+    final String pigeonVar_channelName = 'dev.flutter.pigeon.dual_cameras_platform_interface.DualCameraHostApi.setZoom$pigeonVar_messageChannelSuffix';
+    final BasicMessageChannel<Object?> pigeonVar_channel = BasicMessageChannel<Object?>(
+      pigeonVar_channelName,
+      pigeonChannelCodec,
+      binaryMessenger: pigeonVar_binaryMessenger,
+    );
+    final List<Object?>? pigeonVar_replyList =
+        await pigeonVar_channel.send(<Object?>[sessionId, lens, zoom]) as List<Object?>?;
+    if (pigeonVar_replyList == null) {
+      throw _createConnectionError(pigeonVar_channelName);
+    } else if (pigeonVar_replyList.length > 1) {
+      throw PlatformException(
+        code: pigeonVar_replyList[0]! as String,
+        message: pigeonVar_replyList[1] as String?,
+        details: pigeonVar_replyList[2],
+      );
+    } else {
+      return;
+    }
+  }
+
+  /// Focuses on a point of the camera's upright picture, given as fractions of
+  /// its width and height.
+  Future<void> setFocusPoint(int sessionId, CameraLens lens, double x, double y) async {
+    final String pigeonVar_channelName = 'dev.flutter.pigeon.dual_cameras_platform_interface.DualCameraHostApi.setFocusPoint$pigeonVar_messageChannelSuffix';
+    final BasicMessageChannel<Object?> pigeonVar_channel = BasicMessageChannel<Object?>(
+      pigeonVar_channelName,
+      pigeonChannelCodec,
+      binaryMessenger: pigeonVar_binaryMessenger,
+    );
+    final List<Object?>? pigeonVar_replyList =
+        await pigeonVar_channel.send(<Object?>[sessionId, lens, x, y]) as List<Object?>?;
+    if (pigeonVar_replyList == null) {
+      throw _createConnectionError(pigeonVar_channelName);
+    } else if (pigeonVar_replyList.length > 1) {
+      throw PlatformException(
+        code: pigeonVar_replyList[0]! as String,
+        message: pigeonVar_replyList[1] as String?,
+        details: pigeonVar_replyList[2],
+      );
+    } else {
+      return;
+    }
+  }
+
+  /// Turns the back camera's torch on or off.
+  Future<void> setTorchEnabled(int sessionId, bool isEnabled) async {
+    final String pigeonVar_channelName = 'dev.flutter.pigeon.dual_cameras_platform_interface.DualCameraHostApi.setTorchEnabled$pigeonVar_messageChannelSuffix';
+    final BasicMessageChannel<Object?> pigeonVar_channel = BasicMessageChannel<Object?>(
+      pigeonVar_channelName,
+      pigeonChannelCodec,
+      binaryMessenger: pigeonVar_binaryMessenger,
+    );
+    final List<Object?>? pigeonVar_replyList =
+        await pigeonVar_channel.send(<Object?>[sessionId, isEnabled]) as List<Object?>?;
+    if (pigeonVar_replyList == null) {
+      throw _createConnectionError(pigeonVar_channelName);
+    } else if (pigeonVar_replyList.length > 1) {
+      throw PlatformException(
+        code: pigeonVar_replyList[0]! as String,
+        message: pigeonVar_replyList[1] as String?,
+        details: pigeonVar_replyList[2],
+      );
+    } else {
+      return;
+    }
+  }
+
+  /// Returns the path of a JPEG laid out like the preview.
+  Future<String> takePhoto(int sessionId) async {
+    final String pigeonVar_channelName = 'dev.flutter.pigeon.dual_cameras_platform_interface.DualCameraHostApi.takePhoto$pigeonVar_messageChannelSuffix';
+    final BasicMessageChannel<Object?> pigeonVar_channel = BasicMessageChannel<Object?>(
+      pigeonVar_channelName,
+      pigeonChannelCodec,
+      binaryMessenger: pigeonVar_binaryMessenger,
+    );
+    final List<Object?>? pigeonVar_replyList =
+        await pigeonVar_channel.send(<Object?>[sessionId]) as List<Object?>?;
+    if (pigeonVar_replyList == null) {
+      throw _createConnectionError(pigeonVar_channelName);
+    } else if (pigeonVar_replyList.length > 1) {
+      throw PlatformException(
+        code: pigeonVar_replyList[0]! as String,
+        message: pigeonVar_replyList[1] as String?,
+        details: pigeonVar_replyList[2],
+      );
+    } else if (pigeonVar_replyList[0] == null) {
+      throw PlatformException(
+        code: 'null-error',
+        message: 'Host platform returned null value for non-null return value.',
+      );
+    } else {
+      return (pigeonVar_replyList[0] as String?)!;
+    }
+  }
+
+  Future<void> startRecording(int sessionId) async {
+    final String pigeonVar_channelName = 'dev.flutter.pigeon.dual_cameras_platform_interface.DualCameraHostApi.startRecording$pigeonVar_messageChannelSuffix';
+    final BasicMessageChannel<Object?> pigeonVar_channel = BasicMessageChannel<Object?>(
+      pigeonVar_channelName,
+      pigeonChannelCodec,
+      binaryMessenger: pigeonVar_binaryMessenger,
+    );
+    final List<Object?>? pigeonVar_replyList =
+        await pigeonVar_channel.send(<Object?>[sessionId]) as List<Object?>?;
+    if (pigeonVar_replyList == null) {
+      throw _createConnectionError(pigeonVar_channelName);
+    } else if (pigeonVar_replyList.length > 1) {
+      throw PlatformException(
+        code: pigeonVar_replyList[0]! as String,
+        message: pigeonVar_replyList[1] as String?,
+        details: pigeonVar_replyList[2],
+      );
+    } else {
+      return;
+    }
+  }
+
+  /// Returns the path of the finished .mp4.
+  Future<String> stopRecording(int sessionId) async {
+    final String pigeonVar_channelName = 'dev.flutter.pigeon.dual_cameras_platform_interface.DualCameraHostApi.stopRecording$pigeonVar_messageChannelSuffix';
+    final BasicMessageChannel<Object?> pigeonVar_channel = BasicMessageChannel<Object?>(
+      pigeonVar_channelName,
+      pigeonChannelCodec,
+      binaryMessenger: pigeonVar_binaryMessenger,
+    );
+    final List<Object?>? pigeonVar_replyList =
+        await pigeonVar_channel.send(<Object?>[sessionId]) as List<Object?>?;
+    if (pigeonVar_replyList == null) {
+      throw _createConnectionError(pigeonVar_channelName);
+    } else if (pigeonVar_replyList.length > 1) {
+      throw PlatformException(
+        code: pigeonVar_replyList[0]! as String,
+        message: pigeonVar_replyList[1] as String?,
+        details: pigeonVar_replyList[2],
+      );
+    } else if (pigeonVar_replyList[0] == null) {
+      throw PlatformException(
+        code: 'null-error',
+        message: 'Host platform returned null value for non-null return value.',
+      );
+    } else {
+      return (pigeonVar_replyList[0] as String?)!;
+    }
+  }
+
+  Future<void> dispose(int sessionId) async {
     final String pigeonVar_channelName = 'dev.flutter.pigeon.dual_cameras_platform_interface.DualCameraHostApi.dispose$pigeonVar_messageChannelSuffix';
     final BasicMessageChannel<Object?> pigeonVar_channel = BasicMessageChannel<Object?>(
       pigeonVar_channelName,
@@ -586,7 +679,7 @@ class DualCameraHostApi {
       binaryMessenger: pigeonVar_binaryMessenger,
     );
     final List<Object?>? pigeonVar_replyList =
-        await pigeonVar_channel.send(null) as List<Object?>?;
+        await pigeonVar_channel.send(<Object?>[sessionId]) as List<Object?>?;
     if (pigeonVar_replyList == null) {
       throw _createConnectionError(pigeonVar_channelName);
     } else if (pigeonVar_replyList.length > 1) {
@@ -601,51 +694,23 @@ class DualCameraHostApi {
   }
 }
 
-/// State + telemetry: native -> Dart.
+/// What happens on its own: native -> Dart.
 abstract class DualCameraFlutterApi {
   static const MessageCodec<Object?> pigeonChannelCodec = _PigeonCodec();
 
-  void onReady(int textureId);
+  /// A camera or the recording failed while in use.
+  void onError(int sessionId, String code, String message);
 
-  void onError(String code, String message);
+  /// The clip reached its longest duration and ended. It still has to be
+  /// fetched with [DualCameraHostApi.stopRecording].
+  void onMaxDurationReached(int sessionId);
 
-  void onRecordingStarted();
+  void onThermal(int sessionId, ThermalLevel level);
 
-  void onRecordingStopped(String path);
-
-  void onCapabilityChanged(CameraCapabilities capabilities);
-
-  void onThermal(ThermalLevel level);
-
-  void onFrameStats(FrameStats stats);
+  void onFrameStats(int sessionId, FrameStats stats);
 
   static void setUp(DualCameraFlutterApi? api, {BinaryMessenger? binaryMessenger, String messageChannelSuffix = '',}) {
     messageChannelSuffix = messageChannelSuffix.isNotEmpty ? '.$messageChannelSuffix' : '';
-    {
-      final BasicMessageChannel<Object?> pigeonVar_channel = BasicMessageChannel<Object?>(
-          'dev.flutter.pigeon.dual_cameras_platform_interface.DualCameraFlutterApi.onReady$messageChannelSuffix', pigeonChannelCodec,
-          binaryMessenger: binaryMessenger);
-      if (api == null) {
-        pigeonVar_channel.setMessageHandler(null);
-      } else {
-        pigeonVar_channel.setMessageHandler((Object? message) async {
-          assert(message != null,
-          'Argument for dev.flutter.pigeon.dual_cameras_platform_interface.DualCameraFlutterApi.onReady was null.');
-          final List<Object?> args = (message as List<Object?>?)!;
-          final int? arg_textureId = (args[0] as int?);
-          assert(arg_textureId != null,
-              'Argument for dev.flutter.pigeon.dual_cameras_platform_interface.DualCameraFlutterApi.onReady was null, expected non-null int.');
-          try {
-            api.onReady(arg_textureId!);
-            return wrapResponse(empty: true);
-          } on PlatformException catch (e) {
-            return wrapResponse(error: e);
-          }          catch (e) {
-            return wrapResponse(error: PlatformException(code: 'error', message: e.toString()));
-          }
-        });
-      }
-    }
     {
       final BasicMessageChannel<Object?> pigeonVar_channel = BasicMessageChannel<Object?>(
           'dev.flutter.pigeon.dual_cameras_platform_interface.DualCameraFlutterApi.onError$messageChannelSuffix', pigeonChannelCodec,
@@ -657,14 +722,17 @@ abstract class DualCameraFlutterApi {
           assert(message != null,
           'Argument for dev.flutter.pigeon.dual_cameras_platform_interface.DualCameraFlutterApi.onError was null.');
           final List<Object?> args = (message as List<Object?>?)!;
-          final String? arg_code = (args[0] as String?);
+          final int? arg_sessionId = (args[0] as int?);
+          assert(arg_sessionId != null,
+              'Argument for dev.flutter.pigeon.dual_cameras_platform_interface.DualCameraFlutterApi.onError was null, expected non-null int.');
+          final String? arg_code = (args[1] as String?);
           assert(arg_code != null,
               'Argument for dev.flutter.pigeon.dual_cameras_platform_interface.DualCameraFlutterApi.onError was null, expected non-null String.');
-          final String? arg_message = (args[1] as String?);
+          final String? arg_message = (args[2] as String?);
           assert(arg_message != null,
               'Argument for dev.flutter.pigeon.dual_cameras_platform_interface.DualCameraFlutterApi.onError was null, expected non-null String.');
           try {
-            api.onError(arg_code!, arg_message!);
+            api.onError(arg_sessionId!, arg_code!, arg_message!);
             return wrapResponse(empty: true);
           } on PlatformException catch (e) {
             return wrapResponse(error: e);
@@ -676,64 +744,20 @@ abstract class DualCameraFlutterApi {
     }
     {
       final BasicMessageChannel<Object?> pigeonVar_channel = BasicMessageChannel<Object?>(
-          'dev.flutter.pigeon.dual_cameras_platform_interface.DualCameraFlutterApi.onRecordingStarted$messageChannelSuffix', pigeonChannelCodec,
-          binaryMessenger: binaryMessenger);
-      if (api == null) {
-        pigeonVar_channel.setMessageHandler(null);
-      } else {
-        pigeonVar_channel.setMessageHandler((Object? message) async {
-          try {
-            api.onRecordingStarted();
-            return wrapResponse(empty: true);
-          } on PlatformException catch (e) {
-            return wrapResponse(error: e);
-          }          catch (e) {
-            return wrapResponse(error: PlatformException(code: 'error', message: e.toString()));
-          }
-        });
-      }
-    }
-    {
-      final BasicMessageChannel<Object?> pigeonVar_channel = BasicMessageChannel<Object?>(
-          'dev.flutter.pigeon.dual_cameras_platform_interface.DualCameraFlutterApi.onRecordingStopped$messageChannelSuffix', pigeonChannelCodec,
+          'dev.flutter.pigeon.dual_cameras_platform_interface.DualCameraFlutterApi.onMaxDurationReached$messageChannelSuffix', pigeonChannelCodec,
           binaryMessenger: binaryMessenger);
       if (api == null) {
         pigeonVar_channel.setMessageHandler(null);
       } else {
         pigeonVar_channel.setMessageHandler((Object? message) async {
           assert(message != null,
-          'Argument for dev.flutter.pigeon.dual_cameras_platform_interface.DualCameraFlutterApi.onRecordingStopped was null.');
+          'Argument for dev.flutter.pigeon.dual_cameras_platform_interface.DualCameraFlutterApi.onMaxDurationReached was null.');
           final List<Object?> args = (message as List<Object?>?)!;
-          final String? arg_path = (args[0] as String?);
-          assert(arg_path != null,
-              'Argument for dev.flutter.pigeon.dual_cameras_platform_interface.DualCameraFlutterApi.onRecordingStopped was null, expected non-null String.');
+          final int? arg_sessionId = (args[0] as int?);
+          assert(arg_sessionId != null,
+              'Argument for dev.flutter.pigeon.dual_cameras_platform_interface.DualCameraFlutterApi.onMaxDurationReached was null, expected non-null int.');
           try {
-            api.onRecordingStopped(arg_path!);
-            return wrapResponse(empty: true);
-          } on PlatformException catch (e) {
-            return wrapResponse(error: e);
-          }          catch (e) {
-            return wrapResponse(error: PlatformException(code: 'error', message: e.toString()));
-          }
-        });
-      }
-    }
-    {
-      final BasicMessageChannel<Object?> pigeonVar_channel = BasicMessageChannel<Object?>(
-          'dev.flutter.pigeon.dual_cameras_platform_interface.DualCameraFlutterApi.onCapabilityChanged$messageChannelSuffix', pigeonChannelCodec,
-          binaryMessenger: binaryMessenger);
-      if (api == null) {
-        pigeonVar_channel.setMessageHandler(null);
-      } else {
-        pigeonVar_channel.setMessageHandler((Object? message) async {
-          assert(message != null,
-          'Argument for dev.flutter.pigeon.dual_cameras_platform_interface.DualCameraFlutterApi.onCapabilityChanged was null.');
-          final List<Object?> args = (message as List<Object?>?)!;
-          final CameraCapabilities? arg_capabilities = (args[0] as CameraCapabilities?);
-          assert(arg_capabilities != null,
-              'Argument for dev.flutter.pigeon.dual_cameras_platform_interface.DualCameraFlutterApi.onCapabilityChanged was null, expected non-null CameraCapabilities.');
-          try {
-            api.onCapabilityChanged(arg_capabilities!);
+            api.onMaxDurationReached(arg_sessionId!);
             return wrapResponse(empty: true);
           } on PlatformException catch (e) {
             return wrapResponse(error: e);
@@ -754,11 +778,14 @@ abstract class DualCameraFlutterApi {
           assert(message != null,
           'Argument for dev.flutter.pigeon.dual_cameras_platform_interface.DualCameraFlutterApi.onThermal was null.');
           final List<Object?> args = (message as List<Object?>?)!;
-          final ThermalLevel? arg_level = (args[0] as ThermalLevel?);
+          final int? arg_sessionId = (args[0] as int?);
+          assert(arg_sessionId != null,
+              'Argument for dev.flutter.pigeon.dual_cameras_platform_interface.DualCameraFlutterApi.onThermal was null, expected non-null int.');
+          final ThermalLevel? arg_level = (args[1] as ThermalLevel?);
           assert(arg_level != null,
               'Argument for dev.flutter.pigeon.dual_cameras_platform_interface.DualCameraFlutterApi.onThermal was null, expected non-null ThermalLevel.');
           try {
-            api.onThermal(arg_level!);
+            api.onThermal(arg_sessionId!, arg_level!);
             return wrapResponse(empty: true);
           } on PlatformException catch (e) {
             return wrapResponse(error: e);
@@ -779,11 +806,14 @@ abstract class DualCameraFlutterApi {
           assert(message != null,
           'Argument for dev.flutter.pigeon.dual_cameras_platform_interface.DualCameraFlutterApi.onFrameStats was null.');
           final List<Object?> args = (message as List<Object?>?)!;
-          final FrameStats? arg_stats = (args[0] as FrameStats?);
+          final int? arg_sessionId = (args[0] as int?);
+          assert(arg_sessionId != null,
+              'Argument for dev.flutter.pigeon.dual_cameras_platform_interface.DualCameraFlutterApi.onFrameStats was null, expected non-null int.');
+          final FrameStats? arg_stats = (args[1] as FrameStats?);
           assert(arg_stats != null,
               'Argument for dev.flutter.pigeon.dual_cameras_platform_interface.DualCameraFlutterApi.onFrameStats was null, expected non-null FrameStats.');
           try {
-            api.onFrameStats(arg_stats!);
+            api.onFrameStats(arg_sessionId!, arg_stats!);
             return wrapResponse(empty: true);
           } on PlatformException catch (e) {
             return wrapResponse(error: e);
