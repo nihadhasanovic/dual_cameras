@@ -1,3 +1,10 @@
+## 0.2.0
+
+* New engine for the new contract: both cameras' pictures go to Flutter as they
+  come, and Metal only draws clips and photos. See the changelog of
+  `dual_cameras`.
+* Swift Package Manager support. iOS 15 or later.
+
 ## 0.1.1
 
 * Crisp full-frame back camera: pick a non-binned ~720p multicam format for the

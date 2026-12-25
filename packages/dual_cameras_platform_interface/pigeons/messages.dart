@@ -3,11 +3,8 @@
 // Regenerate with:
 //   dart run pigeon --input pigeons/messages.dart
 //
-// Generated outputs are checked in (lib/src/messages.g.dart and Messages.g.kt in
-// the Android implementation package).
-//
-// The iOS implementation still speaks the 0.1 contract. Add its `swiftOut` back
-// here when it moves to this one.
+// Generated outputs are checked in (lib/src/messages.g.dart, and Messages.g.kt
+// and Messages.g.swift in the implementation packages).
 import 'package:pigeon/pigeon.dart';
 
 @ConfigurePigeon(
@@ -19,6 +16,8 @@ import 'package:pigeon/pigeon.dart';
     kotlinOptions: KotlinOptions(
       package: 'com.romanslack.dual_cameras_android',
     ),
+    swiftOut:
+        '../dual_cameras_ios/ios/dual_cameras_ios/Sources/dual_cameras_ios/Messages.g.swift',
   ),
 )
 

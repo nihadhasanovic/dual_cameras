@@ -1,7 +1,8 @@
 name: dual_cameras
 description: >-
   Record the front and back camera at the same time into one video or photo,
-  with a live preview and a layout you can move, swap and animate. Android.
+  with a live preview and a layout you can move, swap and animate. Android and
+  iOS.
 version: 0.2.0
 publish_to: none
 repository: https://github.com/nihadhasanovic/dual_cameras/tree/v0.2/packages/dual_cameras
@@ -31,6 +32,8 @@ dependencies:
     path: ../dual_cameras_platform_interface
   dual_cameras_android:
     path: ../dual_cameras_android
+  dual_cameras_ios:
+    path: ../dual_cameras_ios
 
 dev_dependencies:
   flutter_test:
@@ -42,3 +45,5 @@ flutter:
     platforms:
       android:
         default_package: dual_cameras_android
+      ios:
+        default_package: dual_cameras_ios
