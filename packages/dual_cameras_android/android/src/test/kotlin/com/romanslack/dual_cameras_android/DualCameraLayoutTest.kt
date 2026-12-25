@@ -131,7 +131,18 @@ class DualCameraLayoutTest {
 
         val drawn = frames.filter { pacer.isDue(it, primary = CameraLens.FRONT) }
 
-        assertEquals(listOf(CameraLens.FRONT) + List(19) { CameraLens.BACK }, drawn)
+        assertEquals(List(3) { CameraLens.FRONT } + List(15) { CameraLens.BACK }, drawn)
+    }
+
+    @Test
+    fun `a camera whose frames come late, but all of them, keeps the pace`() {
+        val pacer = FramePacer()
+        val late = listOf(CameraLens.FRONT, CameraLens.FRONT, CameraLens.FRONT)
+        val frames = List(10) { late + List(3) { CameraLens.BACK } }.flatten()
+
+        val drawn = frames.filter { pacer.isDue(it, primary = CameraLens.BACK) }
+
+        assertEquals(List(30) { CameraLens.BACK }, drawn)
     }
 
     @Test

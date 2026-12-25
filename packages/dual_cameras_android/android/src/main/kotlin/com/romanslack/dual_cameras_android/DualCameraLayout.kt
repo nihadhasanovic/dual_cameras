@@ -118,31 +118,37 @@ internal class FrameClock(
 /**
  * Picks the camera whose frames set the pace of a clip. It stays the same when the cameras swap,
  * as they do not take their frames at the same time, and a change of pace shows as a hitch. Only a
- * camera that falls behind, as some do in a dim room, hands over to the other one.
+ * camera that falls behind, as some do in a dim room, hands over to the other one. One whose
+ * frames come late and then all at once, as on some phones during a zoom, does not.
  */
 internal class FramePacer {
     private var pace: CameraLens? = null
-    private var framesSincePace = 0
+
+    /** How many frames the camera that sets the pace owes. */
+    private var framesBehind = 0
 
     /** Whether the clip gets a frame now that [lens] has delivered one. */
     fun isDue(lens: CameraLens, primary: CameraLens): Boolean {
         val pace = pace ?: primary
-        if (lens != pace && ++framesSincePace < MAX_FRAMES_BEHIND) {
-            this.pace = pace
-            return false
+        this.pace = pace
+        if (lens == pace) {
+            if (framesBehind > 0) framesBehind--
+            return true
         }
+        if (++framesBehind < MAX_FRAMES_BEHIND) return false
         this.pace = lens
-        framesSincePace = 0
+        framesBehind = 0
         return true
     }
 
     /** Has the clip go on with the primary camera's next frame when [lens] set the pace. */
     fun forget(lens: CameraLens) {
         if (pace == lens) pace = null
+        framesBehind = 0
     }
 
     private companion object {
-        const val MAX_FRAMES_BEHIND = 2
+        const val MAX_FRAMES_BEHIND = 4
     }
 }
 
