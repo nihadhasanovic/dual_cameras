@@ -8,7 +8,8 @@ import androidx.annotation.RequiresApi
 
 /**
  * Remembers how opening both cameras went, as many phones do not tell whether they can. Starts
- * anew when the phone gets another system. Reads and writes files, so not on the main thread.
+ * anew when the phone gets another system or the app another version, as either may have been at
+ * fault. Reads and writes files, so not on the main thread.
  */
 internal class OpeningHistory(private val context: Context) {
     private val storage = context.getSharedPreferences("dual_cameras", Context.MODE_PRIVATE)
@@ -35,8 +36,11 @@ internal class OpeningHistory(private val context: Context) {
     private fun checkLastOpening() = synchronized(OpeningHistory) {
         if (isLastOpeningChecked) return
         isLastOpeningChecked = true
-        if (storage.getString(SYSTEM, null) != Build.FINGERPRINT) {
-            storage.edit().clear().putString(SYSTEM, Build.FINGERPRINT).apply()
+        val appUpdateTime =
+            context.packageManager.getPackageInfo(context.packageName, 0).lastUpdateTime
+        val versions = "${Build.FINGERPRINT} $appUpdateTime"
+        if (storage.getString(VERSIONS, null) != versions) {
+            storage.edit().clear().putString(VERSIONS, versions).apply()
         } else if (storage.contains(OPENING_SINCE)) {
             end(if (hasCrashedSince(storage.getLong(OPENING_SINCE, 0))) MAX_FAILURES else failures)
         }
@@ -76,7 +80,7 @@ internal class OpeningHistory(private val context: Context) {
         storage.edit().putInt(FAILURES, failures).remove(OPENING_SINCE).apply()
 
     private companion object {
-        const val SYSTEM = "system"
+        const val VERSIONS = "versions"
         const val FAILURES = "failures"
         const val OPENING_SINCE = "opening_since"
         const val MAX_FAILURES = 3

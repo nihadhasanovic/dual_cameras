@@ -18,7 +18,7 @@ New:
 * A much reduced picture, such as a small bubble, does not flicker in clips and
   photos.
 * A phone that fails to open both cameras three times in a row, or once crashes
-  doing so, counts as unsupported until its system is updated.
+  doing so, counts as unsupported until its system or the app is updated.
 * `DualCameraValue.errorCode` tells a lost camera from a failed recording, whose
   clip so far can still be fetched.
 * `stopRecording` waits for a recording that is still starting, cameras that

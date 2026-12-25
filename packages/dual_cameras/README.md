@@ -71,7 +71,7 @@ animate them with widgets, and send what it shows with `setLayout`.
   phones with two good cameras (hardware level `FULL` or `LEVEL_3`) that do not
   promise it. When one fails to run both, `initialize` throws. After three
   failures in a row, or a crash while the cameras opened, `isSupported` is false
-  until the phone's system is updated, so ask it again after a failure.
+  until the app or the phone's system is updated, so ask it again after a failure.
 - The cameras are asked for a steady 30 frames per second. Some phones before
   Android 13 still slow one down in the dark; the clip then follows the faster
   one.
