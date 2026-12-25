@@ -1,7 +1,7 @@
 # dual_cameras
 
 Record the front and back camera at the same time into one portrait `.mp4` or
-photo, with a live preview. Android; iOS is not part of 0.2 yet.
+photo, with a live preview. Android and iOS.
 
 Only some phones can open both cameras together. Always check `isSupported()`
 and keep a single camera to fall back to.
@@ -17,8 +17,12 @@ dependencies:
       path: packages/dual_cameras
 ```
 
-The app needs the `CAMERA` permission, and `RECORD_AUDIO` for clips with sound,
-in its manifest and granted at runtime. `minSdk` is 24.
+- **Android:** the `CAMERA` permission, and `RECORD_AUDIO` for clips with sound,
+  in the manifest. `minSdk` is 24.
+- **iOS:** `NSCameraUsageDescription`, and `NSMicrophoneUsageDescription` for
+  clips with sound, in `Info.plist`. iOS 15 or later.
+
+Ask for the permissions before `initialize`; the package does not.
 
 ## Usage
 
@@ -67,6 +71,8 @@ animate them with widgets, and send what it shows with `setLayout`.
 
 - Close the cameras when the app goes to the background, and close other cameras
   of the app, also those of the `camera` plugin, before `initialize`.
+- iPhones and iPads that can run both cameras together are supported: iPhone XS,
+  XR and later.
 - Android phones whose maker promises both cameras together are supported, and
   phones with two good cameras (hardware level `FULL` or `LEVEL_3`) that do not
   promise it. When one fails to run both, `initialize` throws. After three
@@ -74,11 +80,12 @@ animate them with widgets, and send what it shows with `setLayout`.
   until the app or the phone's system is updated, so ask it again after a failure.
 - The cameras are asked for a steady 30 frames per second. Some phones before
   Android 13 still slow one down in the dark; the clip then follows the faster
-  one.
+  one. An iPhone that gets too hot goes down to 20.
 - When a camera stops while in use, e.g. as another app takes it,
   `value.errorCode` is `camera_error`. End the clip and `dispose`; a new
   controller can open the cameras again. With `recording_failed` only the clip
-  ended, and `stopRecording` returns what it has.
+  ended, and `stopRecording` returns what it has on Android, while iOS leaves no
+  clip then.
 - Clips are 1080p unless asked otherwise, or the next smaller size the phone can
   encode while two cameras are open.
 - `maxDuration` ends a clip by itself. `value.isRecording` turns false and

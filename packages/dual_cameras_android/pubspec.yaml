@@ -1,6 +1,6 @@
 name: dual_cameras_android
 description: >-
-  Android implementation of dual_cameras (CameraX, OpenGL ES, MediaRecorder).
+  Android implementation of dual_cameras (Camera2, OpenGL ES, MediaRecorder).
 version: 0.2.0
 publish_to: none
 repository: https://github.com/nihadhasanovic/dual_cameras/tree/v0.2/packages/dual_cameras_android

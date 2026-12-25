@@ -1,6 +1,6 @@
 ## 0.2.0
 
-Fork of 0.1.2. Android only; iOS follows. The API changed.
+Fork of 0.1.2, with a new engine on Android and on iOS. The API changed.
 
 New:
 
