@@ -14,8 +14,9 @@ New:
   widgets.
 * Android phones with two good cameras can use them together, also when their
   maker does not promise it. CameraX refuses those, so Camera2 is used now.
-* On Android 13 and later, phones that halve the frame rate of a preview in a dim
-  room keep 30 frames per second, as they do while recording with one camera.
+* On Android 13 and later, Xiaomi phones, which halve the frame rate of a preview
+  in a dim room, keep 30 frames per second, as they do while recording with one
+  camera.
 * Clips are as good as those of the phone's own camera app: its bit rates, and
   stereo sound. They keep an even pace when the cameras swap.
 * A much reduced picture, such as a small bubble, does not flicker in clips and

@@ -158,8 +158,11 @@ internal class DualCameraSession(
         val startWithPreviewFrames = {
             camera.start(openInput(lens, size, onFirstFrame = onFirstFrame), size, onRefused)
         }
+        // Not on every phone: an Exynos one names the wrong color range for such frames, which makes
+        // the colors too strong, and keeps its frame rate without them.
+        // shortcut: goes by the maker; measure the frame rate once others turn out to need them.
         val canUseVideoFrames = Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
-            history.canUseVideoFrames
+            Build.MANUFACTURER.equals("Xiaomi", ignoreCase = true) && history.canUseVideoFrames
         if (!canUseVideoFrames) return startWithPreviewFrames()
         camera.start(openInput(lens, size, camera.sensorOrientation, onFirstFrame), size) {
             reportFailure(lens) {
