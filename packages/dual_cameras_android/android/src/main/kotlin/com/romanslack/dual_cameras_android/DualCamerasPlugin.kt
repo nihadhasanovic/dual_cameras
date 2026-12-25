@@ -49,10 +49,12 @@ class DualCamerasPlugin : FlutterPlugin, ActivityAware, DualCameraHostApi {
     override fun onDetachedFromActivityForConfigChanges() = onDetachedFromActivity()
 
     override fun probeSupport(callback: (Result<CameraCapabilities>) -> Unit) {
-        // The first look at the cameras can take a moment.
+        // The first look at the cameras can take a moment. It never ends once one of them is stuck.
+        val stuck = CameraCapabilities(false, UnsupportedReason.NO_CONCURRENT_CAMERA)
+        val answer =
+            mainHandler.callOnceWithin(PROBE_TIMEOUT_MS, Result.success(stuck), callback)
         Handler(cameraThread.looper).post {
-            val capabilities = runCatching { DualCameraSession.capabilitiesOf(context) }
-            mainHandler.post { callback(capabilities) }
+            answer(runCatching { DualCameraSession.capabilitiesOf(context) })
         }
     }
 
@@ -60,7 +62,7 @@ class DualCamerasPlugin : FlutterPlugin, ActivityAware, DualCameraHostApi {
         closeSession()
         val id = ++lastSessionId
         val session = DualCameraSession(
-            id, context, Handler(cameraThread.looper), textures, config, listenerOf(id),
+            id, context, cameraThread.looper, textures, config, listenerOf(id),
         )
         this.session = session
         session.open { outcome ->
@@ -188,16 +190,21 @@ class DualCamerasPlugin : FlutterPlugin, ActivityAware, DualCameraHostApi {
         val listener = PowerManager.OnThermalStatusChangedListener { status ->
             flutterApi.onThermal(sessionId, thermalLevelOf(status)) {}
         }
-        context.getSystemService(PowerManager::class.java)
-            .addThermalStatusListener(context.mainExecutor, listener)
-        thermalListener = listener
+        // Some phones have no such service.
+        runCatching {
+            context.getSystemService(PowerManager::class.java)
+                .addThermalStatusListener(context.mainExecutor, listener)
+            thermalListener = listener
+        }
     }
 
     private fun unfollowThermalStatus() {
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.Q) return
         val listener = thermalListener ?: return
-        context.getSystemService(PowerManager::class.java).removeThermalStatusListener(listener)
         thermalListener = null
+        runCatching {
+            context.getSystemService(PowerManager::class.java).removeThermalStatusListener(listener)
+        }
     }
 
     private fun thermalLevelOf(status: Int): ThermalLevel = when {
@@ -205,5 +212,28 @@ class DualCamerasPlugin : FlutterPlugin, ActivityAware, DualCameraHostApi {
         status == PowerManager.THERMAL_STATUS_SEVERE -> ThermalLevel.SERIOUS
         status == PowerManager.THERMAL_STATUS_MODERATE -> ThermalLevel.FAIR
         else -> ThermalLevel.NOMINAL
+    }
+
+    private companion object {
+        const val PROBE_TIMEOUT_MS = 5_000L
+    }
+}
+
+/**
+ * Returns a function for any thread, whose first call runs [block] on this handler's thread. Runs
+ * it with [late] when none came within [limitMs], as some phones never answer about their cameras.
+ */
+internal fun <T> Handler.callOnceWithin(limitMs: Long, late: T, block: (T) -> Unit): (T) -> Unit {
+    var isDone = false
+    fun finish(value: T) {
+        if (isDone) return
+        isDone = true
+        block(value)
+    }
+    val timeout = Runnable { finish(late) }
+    postDelayed(timeout, limitMs)
+    return { value ->
+        removeCallbacks(timeout)
+        post { finish(value) }
     }
 }

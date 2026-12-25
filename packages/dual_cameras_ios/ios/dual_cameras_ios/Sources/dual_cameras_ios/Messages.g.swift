@@ -105,6 +105,9 @@ enum UnsupportedReason: Int {
   case unsupportedOrientation = 1
   /// There is no implementation for this platform.
   case unsupportedPlatform = 2
+  /// Nobody knows yet, as Android phones do not tell for sure. Waking the second
+  /// camera once next to the first one finds out.
+  case untested = 3
 }
 
 /// Whether this device can open its front and back camera together.

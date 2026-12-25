@@ -12,8 +12,10 @@ New:
 * Zoom and focus for each camera, and the torch.
 * Each camera is a Flutter texture of its own, for smooth previews made of
   widgets.
-* Android phones with two good cameras can use them together, also when their
-  maker does not promise it. CameraX refuses those, so Camera2 is used now.
+* Android phones can use both cameras together also when their maker does not
+  promise it. CameraX refuses those, so Camera2 is used now. As no phone tells for
+  sure, each of them counts as supported once both cameras ran on it, and as
+  `untested` before.
 * On Android 13 and later, Xiaomi phones, which halve the frame rate of a preview
   in a dim room, keep 30 frames per second, as they do while recording with one
   camera.
@@ -21,8 +23,8 @@ New:
   stereo sound. They keep an even pace when the cameras swap.
 * A much reduced picture, such as a small bubble, does not flicker in clips and
   photos.
-* A phone that fails to open both cameras three times in a row, or once crashes
-  doing so, counts as unsupported until its system or the app is updated.
+* A phone that fails to run both cameras three times in a row, or once crashes
+  doing so, counts as unsupported until its system is updated.
 * `DualCameraValue.errorCode` tells a lost camera from a failed recording, whose
   clip so far can still be fetched.
 * `stopRecording` waits for a recording that is still starting, cameras that

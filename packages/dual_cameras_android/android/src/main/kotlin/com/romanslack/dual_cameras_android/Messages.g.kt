@@ -113,7 +113,12 @@ enum class UnsupportedReason(val raw: Int) {
    */
   UNSUPPORTED_ORIENTATION(1),
   /** There is no implementation for this platform. */
-  UNSUPPORTED_PLATFORM(2);
+  UNSUPPORTED_PLATFORM(2),
+  /**
+   * Nobody knows yet, as Android phones do not tell for sure. Waking the second
+   * camera once next to the first one finds out.
+   */
+  UNTESTED(3);
 
   companion object {
     fun ofRaw(raw: Int): UnsupportedReason? {

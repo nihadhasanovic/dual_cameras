@@ -45,6 +45,10 @@ enum UnsupportedReason {
 
   /// There is no implementation for this platform.
   unsupportedPlatform,
+
+  /// Nobody knows yet, as Android phones do not tell for sure. Waking the second
+  /// camera once next to the first one finds out.
+  untested,
 }
 
 /// Whether this device can open its front and back camera together.

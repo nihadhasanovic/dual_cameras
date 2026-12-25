@@ -18,6 +18,7 @@ import java.util.concurrent.TimeUnit
 import kotlin.math.abs
 import org.junit.After
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Test
@@ -128,6 +129,34 @@ class DualCameraPipelineTest {
 
         paintFrames()
         assertColor(Color.RED, takePhoto(), x = 0.1, y = 0.9, tolerance = 8)
+    }
+
+    @Test
+    fun bothDeliverOnlyOnceNeitherMissesAFrame() {
+        val haveDelivered = CountDownLatch(1)
+        renderer.waitForBoth(frameCount = 3) { haveDelivered.countDown() }
+        repeat(5) {
+            paint(CameraLens.BACK, Color.BLUE, Color.GREEN)
+            Thread.sleep(33)
+        }
+        assertEquals("one camera is not both", 1L, haveDelivered.count)
+
+        repeat(3) { paintFrames() }
+        assertTrue("both deliver", haveDelivered.await(1, TimeUnit.SECONDS))
+    }
+
+    @Test
+    fun cameraWithoutNewFramesStandsStill() {
+        repeat(60) {
+            paint(CameraLens.BACK, Color.BLUE, Color.GREEN)
+            Thread.sleep(33)
+        }
+
+        assertTrue(renderer.isStandingStill(CameraLens.FRONT))
+        assertFalse(renderer.isStandingStill(CameraLens.BACK))
+
+        putToSleep(CameraLens.FRONT)
+        assertFalse("sleeps", renderer.isStandingStill(CameraLens.FRONT))
     }
 
     @Test

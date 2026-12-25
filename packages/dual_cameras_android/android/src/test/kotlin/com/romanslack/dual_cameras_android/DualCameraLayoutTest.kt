@@ -165,4 +165,16 @@ class DualCameraLayoutTest {
     private companion object {
         const val MS = 1_000_000L
     }
+
+    @Test
+    fun `both cameras deliver once neither misses a frame`() {
+        val check = BothCamerasCheck(frameCount = 2) {}
+
+        assertFalse(check.isPassedWith(CameraLens.BACK))
+        assertFalse(check.isPassedWith(CameraLens.BACK))
+        // More frames of one camera do not make up for the other one.
+        assertFalse(check.isPassedWith(CameraLens.BACK))
+        assertFalse(check.isPassedWith(CameraLens.FRONT))
+        assertTrue(check.isPassedWith(CameraLens.FRONT))
+    }
 }

@@ -115,6 +115,17 @@ internal class FrameClock(
     }
 }
 
+/** Finds out whether both cameras deliver, each of them [frameCount] frames from now on. */
+internal class BothCamerasCheck(frameCount: Int, val onPassed: () -> Unit) {
+    private val missingFrames = CameraLens.entries.associateWithTo(mutableMapOf()) { frameCount }
+
+    /** Counts a frame of [lens]; true once none is missing. */
+    fun isPassedWith(lens: CameraLens): Boolean {
+        missingFrames.computeIfPresent(lens) { _, count -> (count - 1).takeIf { it > 0 } }
+        return missingFrames.isEmpty()
+    }
+}
+
 /**
  * Picks the camera whose frames set the pace of a clip. It stays the same when the cameras swap,
  * as they do not take their frames at the same time, and a change of pace shows as a hitch. Only a

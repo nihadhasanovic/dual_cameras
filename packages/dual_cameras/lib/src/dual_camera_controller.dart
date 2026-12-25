@@ -181,8 +181,9 @@ class DualCameraController extends ValueNotifier<DualCameraValue> {
   }
 
   /// Wakes [lens] or puts it to sleep, also while recording: the other camera
-  /// goes on without a gap. Completes once [lens] delivers pictures, or no
-  /// longer does.
+  /// goes on without a gap, except on some Android phones, where its picture
+  /// stands still for about a second as [lens] wakes. Completes once [lens]
+  /// delivers pictures, or no longer does.
   ///
   /// A sleeping camera saves power. It leaves its place in the layout empty,
   /// so hide it there, or make the other one [DualLayout.primary], first.

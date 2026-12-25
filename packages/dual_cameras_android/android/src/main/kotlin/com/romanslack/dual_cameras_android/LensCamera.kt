@@ -14,6 +14,7 @@ import android.hardware.camera2.params.MeteringRectangle
 import android.media.ImageReader
 import android.os.Build
 import android.os.Handler
+import android.util.Log
 import android.util.Range
 import android.util.Size
 import android.view.Surface
@@ -27,8 +28,16 @@ internal class LensCamera(
     private val manager: CameraManager,
     val cameraId: String,
     private val handler: Handler,
+    val settings: Settings = Settings(),
     private val onFailed: (CameraFailedException) -> Unit,
 ) {
+    /** What the user chose, for the camera to keep when it is opened anew. */
+    class Settings {
+        // Only used on the thread of the cameras.
+        var zoomRatio = 1f
+        var isTorchEnabled = false
+    }
+
     private val characteristics = manager.getCameraCharacteristics(cameraId)
     val isFront: Boolean =
         characteristics[CameraCharacteristics.LENS_FACING] == CameraCharacteristics.LENS_FACING_FRONT
@@ -57,11 +66,11 @@ internal class LensCamera(
     private var session: CameraCaptureSession? = null
     private var request: CaptureRequest.Builder? = null
     private var frameSize = Size(0, 0)
-    private var zoomRatio = 1f
     private var isOpening = false
     private var isClosed = false
     private var onClosed: () -> Unit = {}
     private val resetFocus = Runnable(::focusContinuously)
+    val isOpen: Boolean get() = device != null
 
     /** The size to ask frames in for a [picture]: the smallest widescreen one that fills it. */
     fun frameSizeFor(picture: DualResolution): Size {
@@ -77,22 +86,37 @@ internal class LensCamera(
             ?: sizes.maxBy { it.width * it.height }
     }
 
-    /** Opens the camera, whose permission the app must have. */
+    /**
+     * Opens the camera, whose permission the app must have. When the phone refuses that, closes it
+     * and calls [onRefused]. Without it, the camera fails.
+     */
     @SuppressLint("MissingPermission")
-    fun open(onOpened: () -> Unit) {
+    fun open(onRefused: (() -> Unit)? = null, onOpened: () -> Unit) {
         try {
-            manager.openCamera(cameraId, deviceCallback(onOpened), handler)
+            manager.openCamera(cameraId, deviceCallback(onRefused, onOpened), handler)
             isOpening = true
         } catch (error: CameraAccessException) {
-            throw CameraFailedException(
-                "The camera failed: ${error.message}",
-                isPhonesFault = error.reason == CameraAccessException.MAX_CAMERAS_IN_USE ||
-                    error.reason == CameraAccessException.CAMERA_ERROR,
-            )
+            val fault = when (error.reason) {
+                CameraAccessException.CAMERA_IN_USE,
+                CameraAccessException.CAMERA_DISABLED,
+                -> Fault.NOBODY
+                CameraAccessException.CAMERA_DISCONNECTED -> Fault.PHONE_IF_BOTH_RUN
+                else -> Fault.PHONE
+            }
+            if (fault == Fault.PHONE && onRefused != null) {
+                close()
+                return onRefused()
+            }
+            throw CameraFailedException("The camera failed: ${error.message}", fault)
+        } catch (error: SecurityException) {
+            throw CameraFailedException("The camera failed: ${error.message}", Fault.NOBODY)
         }
     }
 
-    private fun deviceCallback(onOpened: () -> Unit) = object : CameraDevice.StateCallback() {
+    private fun deviceCallback(
+        onRefused: (() -> Unit)?,
+        onOpened: () -> Unit,
+    ) = object : CameraDevice.StateCallback() {
         override fun onOpened(camera: CameraDevice) {
             if (isClosed) return closeLate(camera)
             isOpening = false
@@ -102,11 +126,20 @@ internal class LensCamera(
 
         override fun onDisconnected(camera: CameraDevice) {
             closeLate(camera)
-            fail("another app uses it", isPhonesFault = false)
+            fail("another camera or app took its place", Fault.PHONE_IF_BOTH_RUN)
         }
 
         override fun onError(camera: CameraDevice, error: Int) {
+            val isRefused = isOpening && !isClosed
             closeLate(camera)
+            val fault = when (error) {
+                ERROR_CAMERA_IN_USE, ERROR_CAMERA_DISABLED -> Fault.NOBODY
+                else -> Fault.PHONE
+            }
+            if (isRefused && fault == Fault.PHONE && onRefused != null) {
+                close()
+                return onRefused()
+            }
             fail(
                 when (error) {
                     ERROR_CAMERA_IN_USE -> "another app uses it"
@@ -114,7 +147,7 @@ internal class LensCamera(
                     ERROR_CAMERA_DISABLED -> "the device's policy forbids it"
                     else -> "it stopped working ($error)"
                 },
-                isPhonesFault = error != ERROR_CAMERA_IN_USE && error != ERROR_CAMERA_DISABLED,
+                fault,
             )
         }
 
@@ -135,11 +168,17 @@ internal class LensCamera(
     fun start(surface: Surface, size: Size, onRefused: (() -> Unit)?) {
         val device = device ?: return
         frameSize = size
+        var isRefused = false
         val refuse: (String?) -> Unit = { reason ->
-            if (onRefused == null) {
-                fail("it cannot send its pictures ($reason)", isPhonesFault = true)
-            } else if (!isClosed) {
-                onRefused()
+            // Phones refuse by throwing and once more in the callback, when another way to start
+            // may run already.
+            if (!isRefused) {
+                isRefused = true
+                if (onRefused == null) {
+                    fail("it cannot send its pictures ($reason)", Fault.PHONE)
+                } else if (!isClosed) {
+                    onRefused()
+                }
             }
         }
         try {
@@ -147,7 +186,6 @@ internal class LensCamera(
                 listOf(surface), sessionCallback(device, surface, refuse), handler,
             )
         } catch (error: CameraAccessException) {
-            // Some phones refuse the second camera here instead of in the callback.
             refuse(error.message)
         } catch (error: IllegalArgumentException) {
             refuse(error.message)
@@ -190,26 +228,36 @@ internal class LensCamera(
         device.createCaptureRequest(CameraDevice.TEMPLATE_RECORD).apply {
             addTarget(surface)
             frameRateRange()?.let { set(CaptureRequest.CONTROL_AE_TARGET_FPS_RANGE, it) }
+            if (settings.zoomRatio != 1f) applyZoom()
+            if (settings.isTorchEnabled) applyTorch()
         }
 
-    fun setZoomRatio(ratio: Float) = change {
-        zoomRatio = zoomRange.clamp(ratio)
+    fun setZoomRatio(ratio: Float) {
+        handler.post { settings.zoomRatio = zoomRange.clamp(ratio) }
+        change { applyZoom() }
+    }
+
+    private fun CaptureRequest.Builder.applyZoom() =
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R && hasZoomRatio) {
-            set(CaptureRequest.CONTROL_ZOOM_RATIO, zoomRatio)
+            set(CaptureRequest.CONTROL_ZOOM_RATIO, settings.zoomRatio)
         } else {
             set(CaptureRequest.SCALER_CROP_REGION, shownSensorArea())
         }
-    }
 
     fun setTorchEnabled(isEnabled: Boolean) {
         check(hasTorch) { "The phone has no torch" }
-        change {
-            set(
-                CaptureRequest.FLASH_MODE,
-                if (isEnabled) CaptureRequest.FLASH_MODE_TORCH else CaptureRequest.FLASH_MODE_OFF,
-            )
-        }
+        handler.post { settings.isTorchEnabled = isEnabled }
+        change { applyTorch() }
     }
+
+    private fun CaptureRequest.Builder.applyTorch() = set(
+        CaptureRequest.FLASH_MODE,
+        if (settings.isTorchEnabled) {
+            CaptureRequest.FLASH_MODE_TORCH
+        } else {
+            CaptureRequest.FLASH_MODE_OFF
+        },
+    )
 
     /**
      * Focuses on a point of the upright picture, given as fractions of its size, and sets the
@@ -278,19 +326,23 @@ internal class LensCamera(
         session?.capture(frame, null, handler)
     }
 
-    /** A camera that fails also refuses calls; [deviceCallback] tells about that. */
+    /**
+     * A camera that fails also refuses calls; [deviceCallback] tells about that. Phones do so with
+     * many kinds of exceptions, also undocumented ones.
+     */
     private fun ignoreClosing(block: () -> Unit) {
         try {
             block()
         } catch (_: CameraAccessException) {
-        } catch (_: IllegalStateException) {
+        } catch (error: RuntimeException) {
+            Log.w(TAG, "The camera refused a call", error)
         }
     }
 
-    private fun fail(reason: String, isPhonesFault: Boolean) {
+    private fun fail(reason: String, fault: Fault) {
         if (isClosed) return
         close()
-        onFailed(CameraFailedException("The camera failed: $reason", isPhonesFault))
+        onFailed(CameraFailedException("The camera failed: $reason", fault))
     }
 
     private fun regionCount(key: CameraCharacteristics.Key<Int>): Int = characteristics[key] ?: 0
@@ -304,7 +356,7 @@ internal class LensCamera(
     /** The part of the sensor the frames come from. */
     private fun shownSensorArea(): Rect {
         // With a zoom ratio, the camera counts from what it shows.
-        val zoom = if (hasZoomRatio) 1f else zoomRatio
+        val zoom = if (hasZoomRatio) 1f else settings.zoomRatio
         return sensorArea.centerPart(1 / zoom, 1 / zoom)
     }
 
@@ -337,6 +389,7 @@ internal class LensCamera(
     }
 
     companion object {
+        private const val TAG = "LensCamera"
         private const val FRAME_RATE = 30
         private const val FOCUS_HOLD_MS = 5_000L
 
@@ -347,18 +400,24 @@ internal class LensCamera(
         fun isMountedSideways(characteristics: CameraCharacteristics): Boolean =
             characteristics[CameraCharacteristics.SENSOR_ORIENTATION] in setOf(90, 270)
 
-        /** Whether the camera is a good one, which can be expected to run next to another. */
-        fun isCapable(characteristics: CameraCharacteristics): Boolean =
-            characteristics[CameraCharacteristics.INFO_SUPPORTED_HARDWARE_LEVEL] in setOf(
-                CameraCharacteristics.INFO_SUPPORTED_HARDWARE_LEVEL_FULL,
-                CameraCharacteristics.INFO_SUPPORTED_HARDWARE_LEVEL_3,
-            )
+        /** Whether the camera's software is of a time in which phones ran one camera only. */
+        fun isLegacy(characteristics: CameraCharacteristics): Boolean =
+            characteristics[CameraCharacteristics.INFO_SUPPORTED_HARDWARE_LEVEL] ==
+                CameraCharacteristics.INFO_SUPPORTED_HARDWARE_LEVEL_LEGACY
     }
 }
 
+/** Who is to blame for a camera that failed. */
+internal enum class Fault {
+    /** The phone, which may not be able to run the cameras. */
+    PHONE,
+
+    /** The phone if both cameras run, as one may push out the other. Another app otherwise. */
+    PHONE_IF_BOTH_RUN,
+
+    /** The user or another app. */
+    NOBODY,
+}
+
 /** A camera that could not open or stopped. */
-internal class CameraFailedException(
-    message: String,
-    /** Whether the phone may not be able to run this camera next to the other one. */
-    val isPhonesFault: Boolean,
-) : Exception(message)
+internal class CameraFailedException(message: String, val fault: Fault) : Exception(message)

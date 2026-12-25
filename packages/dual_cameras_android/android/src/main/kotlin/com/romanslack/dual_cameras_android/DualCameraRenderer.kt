@@ -22,6 +22,7 @@ import io.flutter.view.TextureRegistry
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
 import java.nio.FloatBuffer
+import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
 
@@ -80,6 +81,10 @@ internal class DualCameraRenderer(
     private var openInputCount = 0
     private var recording: Recording? = null
     private var drawnLayout = layout
+    private var bothCamerasCheck: BothCamerasCheck? = null
+
+    /** When the cameras that are drawn delivered last, by [System.nanoTime]. Any thread reads it. */
+    private val lastFrameTimes = ConcurrentHashMap<CameraLens, Long>()
     private val meter = if (reportStats) FrameMeter() else null
     private var isClosed = false
 
@@ -220,11 +225,27 @@ internal class DualCameraRenderer(
     }
 
     /**
+     * Calls [onDelivered] on the main thread once both cameras delivered [frameCount] more frames,
+     * unless one of them stops before. Another call takes the place of this one.
+     */
+    fun waitForBoth(frameCount: Int, onDelivered: () -> Unit) {
+        handler.post { bothCamerasCheck = BothCamerasCheck(frameCount, onDelivered) }
+    }
+
+    /** Whether [lens] stopped delivering frames, after the first of them. */
+    fun isStandingStill(lens: CameraLens): Boolean {
+        val lastFrameTime = lastFrameTimes[lens] ?: return false
+        return System.nanoTime() - lastFrameTime > STANDSTILL_NS
+    }
+
+    /**
      * Draws [lens] no more and lets a clip go on with the other camera, before this one closes.
      * Only on the drawing thread.
      */
     fun stopDrawing(lens: CameraLens) {
         inputs.remove(lens)
+        lastFrameTimes.remove(lens)
+        bothCamerasCheck = null
         recording?.pacer?.forget(lens)
     }
 
@@ -244,7 +265,7 @@ internal class DualCameraRenderer(
         if (isClosed || input?.textureId != textureId) return
         try {
             showFrame(lens, input)
-        } catch (error: RuntimeException) {
+        } catch (error: Exception) {
             // Its next frames would fail too.
             inputs.remove(lens)
             mainHandler.post { listener.onFailed(error, lens) }
@@ -257,6 +278,7 @@ internal class DualCameraRenderer(
         val cameraTimestampNs = input.frames.showNext() ?: return
         val isFirstFrame = !input.hasFrame
         input.hasFrame = true
+        lastFrameTimes[lens] = drawStartNs
 
         val layout = layoutToDraw()
         previews[lens]?.let { preview ->
@@ -277,6 +299,10 @@ internal class DualCameraRenderer(
         }
 
         if (isFirstFrame) mainHandler.post(input.onFirstFrame)
+        bothCamerasCheck?.takeIf { it.isPassedWith(lens) }?.let {
+            bothCamerasCheck = null
+            mainHandler.post(it.onPassed)
+        }
     }
 
     /** The latest [layout]. One whose primary camera has yet to wake waits for its first frame. */
@@ -574,6 +600,9 @@ internal class DualCameraRenderer(
 
     private companion object {
         const val MAX_WAIT_MS = 1_000L
+
+        /** Longer than a camera needs to start anew, see [LensCamera.restart]. */
+        const val STANDSTILL_NS = 1_500_000_000L
 
         // 2x2 matrices, column by column, that turn the finished picture.
         val upright = floatArrayOf(1f, 0f, 0f, 1f)

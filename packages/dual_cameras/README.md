@@ -89,11 +89,27 @@ animate them with widgets, and send what it shows with `setLayout`.
   of the app, also those of the `camera` plugin, before `initialize`.
 - iPhones and iPads that can run both cameras together are supported: iPhone XS,
   XR and later.
-- Android phones whose maker promises both cameras together are supported, and
-  phones with two good cameras (hardware level `FULL` or `LEVEL_3`) that do not
-  promise it. When one fails to run both, `initialize` throws. After three
-  failures in a row, or a crash while the cameras opened, `isSupported` is false
-  until the app or the phone's system is updated, so ask it again after a failure.
+- An Android phone is supported once both cameras ran together on it: many can
+  without their maker promising it, and some cannot although it does. Until then
+  `isSupported` is false and `probeSupport` says `untested`. To find out, open
+  one camera and wake the other one for a moment:
+
+  ```dart
+  await camera.initialize(isSecondaryAwake: false);
+  // Throws when the phone cannot. The first camera mostly runs on; when it does
+  // not, `errorCode` says so.
+  await camera.setAwake(CameraLens.front, true);
+  await camera.setAwake(CameraLens.front, false);
+  ```
+
+  The answer stays until the phone's system is updated. After three failures in a
+  row, a crash while both started, or a first camera that stopped as the second
+  one opened, `isSupported` is false for as long, so ask it again after a failure.
+- Some Android phones run both cameras only when both opened before one of them
+  started. The camera that runs closes and opens again there when the other one
+  wakes, for which its picture stands still for about a second.
+- Android phones their system calls short of memory (`isLowRamDevice`) are not
+  supported, unless their maker promises both cameras.
 - The cameras are asked for a steady 30 frames per second. Some phones before
   Android 13 still slow one down in the dark; the clip then follows the faster
   one. An iPhone that gets too hot goes down to 20.
