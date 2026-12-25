@@ -231,6 +231,9 @@ struct LayoutMessage {
 /// Generated class from Pigeon that represents data sent in messages.
 struct SessionConfig {
   var layout: LayoutMessage
+  /// Whether the camera that is not [LayoutMessage.primary] delivers frames from
+  /// the start, or sleeps until [DualCameraHostApi.setAwake].
+  var isSecondaryAwake: Bool
   var resolution: DualResolution
   var codec: VideoCodec
   var recordAudio: Bool
@@ -243,14 +246,16 @@ struct SessionConfig {
   // swift-format-ignore: AlwaysUseLowerCamelCase
   static func fromList(_ pigeonVar_list: [Any?]) -> SessionConfig? {
     let layout = pigeonVar_list[0] as! LayoutMessage
-    let resolution = pigeonVar_list[1] as! DualResolution
-    let codec = pigeonVar_list[2] as! VideoCodec
-    let recordAudio = pigeonVar_list[3] as! Bool
-    let maxDurationMs = pigeonVar_list[4] as! Int64
-    let reportStats = pigeonVar_list[5] as! Bool
+    let isSecondaryAwake = pigeonVar_list[1] as! Bool
+    let resolution = pigeonVar_list[2] as! DualResolution
+    let codec = pigeonVar_list[3] as! VideoCodec
+    let recordAudio = pigeonVar_list[4] as! Bool
+    let maxDurationMs = pigeonVar_list[5] as! Int64
+    let reportStats = pigeonVar_list[6] as! Bool
 
     return SessionConfig(
       layout: layout,
+      isSecondaryAwake: isSecondaryAwake,
       resolution: resolution,
       codec: codec,
       recordAudio: recordAudio,
@@ -261,6 +266,7 @@ struct SessionConfig {
   func toList() -> [Any?] {
     return [
       layout,
+      isSecondaryAwake,
       resolution,
       codec,
       recordAudio,
@@ -483,9 +489,12 @@ class MessagesPigeonCodec: FlutterStandardMessageCodec, @unchecked Sendable {
 protocol DualCameraHostApi {
   /// Checks the device without opening a camera.
   func probeSupport(completion: @escaping (Result<CameraCapabilities, Error>) -> Void)
-  /// Opens both cameras. Completes once both deliver frames, and closes cameras
-  /// that were still open.
+  /// Opens the cameras. Completes once those that are awake deliver frames, and
+  /// closes cameras that were still open.
   func initialize(config: SessionConfig, completion: @escaping (Result<SessionInfo, Error>) -> Void)
+  /// Wakes a camera, or puts it to sleep, without a gap in the frames of the
+  /// other one. Completes once it delivers frames, or no longer does.
+  func setAwake(sessionId: Int64, lens: CameraLens, isAwake: Bool, completion: @escaping (Result<Void, Error>) -> Void)
   func setLayout(sessionId: Int64, layout: LayoutMessage, completion: @escaping (Result<Void, Error>) -> Void)
   func setZoom(sessionId: Int64, lens: CameraLens, zoom: Double, completion: @escaping (Result<Void, Error>) -> Void)
   /// Focuses on a point of the camera's upright picture, given as fractions of
@@ -493,8 +502,9 @@ protocol DualCameraHostApi {
   func setFocusPoint(sessionId: Int64, lens: CameraLens, x: Double, y: Double, completion: @escaping (Result<Void, Error>) -> Void)
   /// Turns the back camera's torch on or off.
   func setTorchEnabled(sessionId: Int64, isEnabled: Bool, completion: @escaping (Result<Void, Error>) -> Void)
-  /// Returns the path of a JPEG laid out like the preview.
-  func takePhoto(sessionId: Int64, completion: @escaping (Result<String, Error>) -> Void)
+  /// Returns the path of a JPEG laid out like the preview. [mirrorFront] stands
+  /// in for [LayoutMessage.mirrorFront] in it.
+  func takePhoto(sessionId: Int64, mirrorFront: Bool, completion: @escaping (Result<String, Error>) -> Void)
   func startRecording(sessionId: Int64, completion: @escaping (Result<Void, Error>) -> Void)
   /// Returns the path of the finished .mp4.
   func stopRecording(sessionId: Int64, completion: @escaping (Result<String, Error>) -> Void)
@@ -523,8 +533,8 @@ class DualCameraHostApiSetup {
     } else {
       probeSupportChannel.setMessageHandler(nil)
     }
-    /// Opens both cameras. Completes once both deliver frames, and closes cameras
-    /// that were still open.
+    /// Opens the cameras. Completes once those that are awake deliver frames, and
+    /// closes cameras that were still open.
     let initializeChannel = FlutterBasicMessageChannel(name: "dev.flutter.pigeon.dual_cameras_platform_interface.DualCameraHostApi.initialize\(channelSuffix)", binaryMessenger: binaryMessenger, codec: codec)
     if let api = api {
       initializeChannel.setMessageHandler { message, reply in
@@ -541,6 +551,27 @@ class DualCameraHostApiSetup {
       }
     } else {
       initializeChannel.setMessageHandler(nil)
+    }
+    /// Wakes a camera, or puts it to sleep, without a gap in the frames of the
+    /// other one. Completes once it delivers frames, or no longer does.
+    let setAwakeChannel = FlutterBasicMessageChannel(name: "dev.flutter.pigeon.dual_cameras_platform_interface.DualCameraHostApi.setAwake\(channelSuffix)", binaryMessenger: binaryMessenger, codec: codec)
+    if let api = api {
+      setAwakeChannel.setMessageHandler { message, reply in
+        let args = message as! [Any?]
+        let sessionIdArg = args[0] as! Int64
+        let lensArg = args[1] as! CameraLens
+        let isAwakeArg = args[2] as! Bool
+        api.setAwake(sessionId: sessionIdArg, lens: lensArg, isAwake: isAwakeArg) { result in
+          switch result {
+          case .success:
+            reply(wrapResult(nil))
+          case .failure(let error):
+            reply(wrapError(error))
+          }
+        }
+      }
+    } else {
+      setAwakeChannel.setMessageHandler(nil)
     }
     let setLayoutChannel = FlutterBasicMessageChannel(name: "dev.flutter.pigeon.dual_cameras_platform_interface.DualCameraHostApi.setLayout\(channelSuffix)", binaryMessenger: binaryMessenger, codec: codec)
     if let api = api {
@@ -620,13 +651,15 @@ class DualCameraHostApiSetup {
     } else {
       setTorchEnabledChannel.setMessageHandler(nil)
     }
-    /// Returns the path of a JPEG laid out like the preview.
+    /// Returns the path of a JPEG laid out like the preview. [mirrorFront] stands
+    /// in for [LayoutMessage.mirrorFront] in it.
     let takePhotoChannel = FlutterBasicMessageChannel(name: "dev.flutter.pigeon.dual_cameras_platform_interface.DualCameraHostApi.takePhoto\(channelSuffix)", binaryMessenger: binaryMessenger, codec: codec)
     if let api = api {
       takePhotoChannel.setMessageHandler { message, reply in
         let args = message as! [Any?]
         let sessionIdArg = args[0] as! Int64
-        api.takePhoto(sessionId: sessionIdArg) { result in
+        let mirrorFrontArg = args[1] as! Bool
+        api.takePhoto(sessionId: sessionIdArg, mirrorFront: mirrorFrontArg) { result in
           switch result {
           case .success(let res):
             reply(wrapResult(res))

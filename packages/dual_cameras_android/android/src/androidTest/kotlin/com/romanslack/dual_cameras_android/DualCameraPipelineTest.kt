@@ -1,9 +1,11 @@
 package com.romanslack.dual_cameras_android
 
 import android.graphics.Bitmap
+import android.graphics.Canvas
 import android.graphics.Color
 import android.graphics.Rect
 import android.graphics.SurfaceTexture
+import android.media.MediaExtractor
 import android.media.MediaMetadataRetriever
 import android.util.Size
 import android.view.Surface
@@ -30,9 +32,11 @@ import org.junit.runner.RunWith
 class DualCameraPipelineTest {
     private val context = InstrumentationRegistry.getInstrumentation().targetContext
     private val picture = DualResolution.HD720
-    private val started = CountDownLatch(1)
+    private val started = CountDownLatch(2)
     private lateinit var renderer: DualCameraRenderer
-    private lateinit var inputs: Map<CameraLens, DualCameraRenderer.CameraInput>
+
+    /** Those of the cameras that are awake. */
+    private val inputs = mutableMapOf<CameraLens, DualCameraRenderer.CameraInput>()
 
     /** The back camera is blue over green, the front one red, in a white framed square. */
     private val layout = LayoutMessage(
@@ -54,14 +58,11 @@ class DualCameraPipelineTest {
             DualCameraLayout(layout, picture),
             reportStats = false,
             object : DualCameraRenderer.Listener {
-                override fun onStarted() = started.countDown()
-                override fun onFailed(error: Exception) = throw error
+                override fun onFailed(error: Exception, lens: CameraLens?) = throw error
                 override fun onStats(stats: FrameStats) = Unit
             },
         )
-        renderer.runOnDrawingThread {
-            inputs = CameraLens.entries.associateWith { renderer.openInput(it, Size(1280, 720)) }
-        }
+        CameraLens.entries.forEach(::wake)
         paintFrames()
         assertTrue("both cameras deliver", started.await(5, TimeUnit.SECONDS))
     }
@@ -95,6 +96,41 @@ class DualCameraPipelineTest {
     }
 
     @Test
+    fun photoCanTurnTheMirroredFrontCameraBack() {
+        renderer.layout =
+            DualCameraLayout(layout.copy(primary = CameraLens.FRONT), picture)
+        paint(CameraLens.FRONT, Color.RED, Color.BLUE) { Rect(0, 0, it.width / 2, it.height) }
+        Thread.sleep(33)
+
+        assertColor(Color.RED, takePhoto(mirrorFront = true), x = 0.1, y = 0.9, tolerance = 8)
+        assertColor(Color.BLUE, takePhoto(mirrorFront = false), x = 0.1, y = 0.9, tolerance = 8)
+    }
+
+    @Test
+    fun sleepingCameraIsNotInThePhotoUntilItsNextFrame() {
+        putToSleep(CameraLens.FRONT)
+        assertColor(Color.BLUE, takePhoto(), x = 0.7, y = 0.21, tolerance = 8)
+
+        wake(CameraLens.FRONT)
+        assertColor(Color.BLUE, takePhoto(), x = 0.7, y = 0.21, tolerance = 8)
+
+        paintFrames()
+        assertPictureIsRight(takePhoto(), tolerance = 8)
+    }
+
+    @Test
+    fun layoutWaitsForTheFirstFrameOfItsPrimaryCamera() {
+        putToSleep(CameraLens.FRONT)
+        wake(CameraLens.FRONT)
+        renderer.layout =
+            DualCameraLayout(layout.copy(primary = CameraLens.FRONT), picture)
+        assertColor(Color.GREEN, takePhoto(), x = 0.1, y = 0.9, tolerance = 8)
+
+        paintFrames()
+        assertColor(Color.RED, takePhoto(), x = 0.1, y = 0.9, tolerance = 8)
+    }
+
+    @Test
     fun clipIsUprightAndAsLongAsItWasRecorded() {
         val file = record { repeat(30) { paintFrames() } }
         val clip = MediaMetadataRetriever().apply { setDataSource(file.path) }
@@ -105,6 +141,43 @@ class DualCameraPipelineTest {
         assertTrue("lasts $durationMs ms", durationMs in 700..1_600)
         // Encoded colors are not exact.
         assertPictureIsRight(checkNotNull(clip.getFrameAtTime(0)), tolerance = 60)
+        clip.release()
+        file.delete()
+    }
+
+    @Test
+    fun clipGoesOnWhileOneCameraTakesOverFromTheOther() {
+        putToSleep(CameraLens.FRONT)
+        val file = record {
+            repeat(10) { paintFrames() }
+            wake(CameraLens.FRONT)
+            repeat(5) { paintFrames() }
+            renderer.layout =
+                DualCameraLayout(layout.copy(primary = CameraLens.FRONT), picture)
+            repeat(5) { paintFrames() }
+            putToSleep(CameraLens.BACK)
+            repeat(10) { paintFrames() }
+        }
+
+        val times = frameTimesOf(file)
+        val steps = times.zipWithNext { time, next -> next - time }
+        // A missing frame makes for a step of twice the usual length.
+        assertTrue("steps evenly: $steps", steps.max() < steps.average() * 1.6)
+        val clip = MediaMetadataRetriever().apply { setDataSource(file.path) }
+        fun frameAt(timeUs: Long) = checkNotNull(
+            clip.getFrameAtTime(timeUs, MediaMetadataRetriever.OPTION_CLOSEST),
+        )
+        val first = frameAt(times.first())
+        assertColor(Color.GREEN, first, x = 0.1, y = 0.9, tolerance = 60)
+        assertColor(Color.BLUE, first, x = 0.7, y = 0.21, tolerance = 60)
+        val last = frameAt(times.last())
+        assertColor(Color.RED, last, x = 0.1, y = 0.9, tolerance = 60)
+        assertColor(Color.RED, last, x = 0.7, y = 0.21, tolerance = 60)
+        times.forEach { time ->
+            // Of the back camera's green or the front one's red, never of neither.
+            val color = frameAt(time).run { getPixel(width / 10, height * 9 / 10) }
+            assertTrue("is black at $time", maxOf(Color.red(color), Color.green(color)) > 190)
+        }
         clip.release()
         file.delete()
     }
@@ -138,10 +211,36 @@ class DualCameraPipelineTest {
         return recorder.file
     }
 
-    private fun takePhoto(): Bitmap {
+    private fun frameTimesOf(file: File): List<Long> {
+        val extractor = MediaExtractor().apply {
+            setDataSource(file.path)
+            selectTrack(0)
+        }
+        val times = generateSequence { extractor.sampleTime.takeIf { it >= 0 } }
+            .onEach { extractor.advance() }
+            .toList()
+        extractor.release()
+        return times.sorted()
+    }
+
+    private fun wake(lens: CameraLens) {
+        renderer.runOnDrawingThread {
+            inputs[lens] = renderer.openInput(lens, Size(1280, 720)) { started.countDown() }
+        }
+    }
+
+    private fun putToSleep(lens: CameraLens) {
+        val input = checkNotNull(inputs.remove(lens))
+        renderer.runOnDrawingThread {
+            renderer.stopDrawing(lens)
+            renderer.closeInput(lens, input)
+        }
+    }
+
+    private fun takePhoto(mirrorFront: Boolean = true): Bitmap {
         val done = CountDownLatch(1)
         var photo: Result<Bitmap>? = null
-        renderer.takePhoto {
+        renderer.takePhoto(mirrorFront) {
             photo = it
             done.countDown()
         }
@@ -149,20 +248,26 @@ class DualCameraPipelineTest {
         return checkNotNull(photo).getOrThrow()
     }
 
-    /** Paints one frame of each camera and waits as long as a frame lasts. */
+    /** Paints one frame of each camera that is awake and waits as long as a frame lasts. */
     private fun paintFrames() {
-        paint(CameraLens.FRONT, top = Color.RED, bottom = Color.RED)
-        paint(CameraLens.BACK, top = Color.BLUE, bottom = Color.GREEN)
+        if (CameraLens.FRONT in inputs) paint(CameraLens.FRONT, Color.RED, Color.RED)
+        if (CameraLens.BACK in inputs) paint(CameraLens.BACK, Color.BLUE, Color.GREEN)
         Thread.sleep(33)
     }
 
-    private fun paint(lens: CameraLens, top: Int, bottom: Int) {
+    /** Paints [firstColor] on the [firstPart] of a frame, its top half, and [color] on the rest. */
+    private fun paint(
+        lens: CameraLens,
+        firstColor: Int,
+        color: Int,
+        firstPart: (Canvas) -> Rect = { Rect(0, 0, it.width, it.height / 2) },
+    ) {
         val surface = inputs.getValue(lens).frames.surface
         val canvas = surface.lockCanvas(null)
-        canvas.drawColor(bottom)
+        canvas.drawColor(color)
         canvas.save()
-        canvas.clipRect(Rect(0, 0, canvas.width, canvas.height / 2))
-        canvas.drawColor(top)
+        canvas.clipRect(firstPart(canvas))
+        canvas.drawColor(firstColor)
         canvas.restore()
         surface.unlockCanvasAndPost(canvas)
     }

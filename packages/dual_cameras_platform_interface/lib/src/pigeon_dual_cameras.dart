@@ -38,6 +38,10 @@ class PigeonDualCameras extends DualCamerasPlatform
       _api.initialize(config);
 
   @override
+  Future<void> setAwake(int sessionId, CameraLens lens, bool isAwake) =>
+      _api.setAwake(sessionId, lens, isAwake);
+
+  @override
   Future<void> setLayout(int sessionId, LayoutMessage layout) =>
       _api.setLayout(sessionId, layout);
 
@@ -59,7 +63,8 @@ class PigeonDualCameras extends DualCamerasPlatform
       _api.setTorchEnabled(sessionId, isEnabled);
 
   @override
-  Future<String> takePhoto(int sessionId) => _api.takePhoto(sessionId);
+  Future<String> takePhoto(int sessionId, {required bool mirrorFront}) =>
+      _api.takePhoto(sessionId, mirrorFront);
 
   @override
   Future<void> startRecording(int sessionId) => _api.startRecording(sessionId);

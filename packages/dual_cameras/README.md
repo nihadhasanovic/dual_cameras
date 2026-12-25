@@ -51,6 +51,22 @@ await camera.dispose();
 `setZoom` and `setFocusPoint` work on each camera, `setTorchEnabled` on the back
 one.
 
+### One camera, and the other one later
+
+`initialize(isSecondaryAwake: false)` opens the primary camera alone. `setAwake`
+wakes the other one and lets it sleep again, also while recording, so a clip can
+begin with one camera and get the second one on the way:
+
+```dart
+await camera.setAwake(CameraLens.front, true);
+```
+
+It completes once the camera delivers pictures. A sleeping camera leaves its
+place in the layout empty, so give the layout an opacity of 0 meanwhile. To flip
+between single cameras, wake the other one, `swapPrimary`, and let the first one
+sleep. On iOS, a camera that was awake from the start only slows down to sleep, so
+it saves less power.
+
 ### Layouts
 
 `DualLayout.pictureInPicture`, `DualLayout.splitVertical` and

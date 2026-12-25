@@ -4,6 +4,13 @@ import AVFoundation
 final class LensCamera {
   static let frameRate: Int32 = 30
 
+  /// Fewer pictures a second keep a hot phone going.
+  private static let hotFrameRate: Int32 = 20
+
+  /// What a dozing camera goes on with. Fewer would make it wake later, as the picture on its way
+  /// comes first.
+  private static let dozingFrameRate: Int32 = 10
+
   /// How long the camera stays focused on a point.
   private static let focusHold = DispatchTimeInterval.seconds(5)
 
@@ -14,7 +21,14 @@ final class LensCamera {
   let device: AVCaptureDevice
   private let queue: DispatchQueue
   private var connection: AVCaptureConnection?
+  private var ports: [AVCaptureInput.Port] = []
   private var resetFocus: DispatchWorkItem?
+  private var isAwake = true
+  private var isHot = false
+
+  /// Whether the camera turns off to sleep. The one the session started with only dozes: it slows
+  /// down. Once it had stopped, an iPhone 13 lost every tenth picture of both cameras in a clip.
+  private var turnsOff = false
 
   init(_ device: AVCaptureDevice, queue: DispatchQueue) {
     self.device = device
@@ -44,15 +58,37 @@ final class LensCamera {
     // Counts for what the phone can bear: the cameras could do more.
     input.videoMinFrameDurationOverride = CMTime(value: 1, timescale: Self.frameRate)
     output.videoSettings = [kCVPixelBufferPixelFormatTypeKey as String: kCVPixelFormatType_32BGRA]
-    let connection = AVCaptureConnection(
-      inputPorts: input.ports(
-        for: .video, sourceDeviceType: device.deviceType, sourceDevicePosition: device.position),
-      output: output)
+    ports = input.ports(
+      for: .video, sourceDeviceType: device.deviceType, sourceDevicePosition: device.position)
+    let connection = AVCaptureConnection(inputPorts: ports, output: output)
     guard session.canAddConnection(connection) else { throw Self.refused }
     session.addConnection(connection)
     connection.videoOrientation = .portrait
     self.connection = connection
     setMirrored(isMirrored)
+  }
+
+  /// Keeps the camera off until it wakes for the first time. Only before the session runs.
+  func startAsleep() {
+    isAwake = false
+    turnsOff = true
+    ports.forEach { $0.isEnabled = false }
+  }
+
+  /// Wakes the camera with its settings as new, or puts it to sleep. Its pictures may still come
+  /// then.
+  func setAwake(_ isAwake: Bool) {
+    self.isAwake = isAwake
+    // Without an enabled port the camera itself stops, and with it what it needs of the phone.
+    if turnsOff { ports.forEach { $0.isEnabled = isAwake } }
+    try? configure(updateFrameRate)
+    if isAwake { return }
+    resetFocus?.cancel()
+    try? focus(on: Self.center, mode: .continuousAutoFocus)
+    try? configure {
+      device.videoZoomFactor = 1
+      if device.hasTorch { device.torchMode = .off }
+    }
   }
 
   /// Leaves the camera alone, which another session may open next.
@@ -75,7 +111,8 @@ final class LensCamera {
         && pixels.height >= Int32(size.width)
         && Self.pixelFormats.contains(format.formatDescription.mediaSubType.rawValue)
         && format.videoSupportedFrameRateRanges.contains {
-          $0.minFrameRate <= Double(Self.frameRate) && $0.maxFrameRate >= Double(Self.frameRate)
+          $0.minFrameRate <= Double(Self.dozingFrameRate)
+            && $0.maxFrameRate >= Double(Self.frameRate)
         }
     }
     // Binned ones leave out detail, so they only win when there is no other one of that size.
@@ -89,14 +126,14 @@ final class LensCamera {
     try configure {
       device.activeFormat = best
       device.videoZoomFactor = 1
-      setFrameRate(Self.frameRate)
+      updateFrameRate()
     }
     return true
   }
 
-  /// Fewer pictures a second keep a hot phone going.
   func slowDown(_ isHot: Bool) {
-    try? configure { setFrameRate(isHot ? 20 : Self.frameRate) }
+    self.isHot = isHot
+    try? configure(updateFrameRate)
   }
 
   func setZoom(_ zoom: Double) throws {
@@ -148,8 +185,9 @@ final class LensCamera {
   }
 
   /// Only while the camera is locked for changes.
-  private func setFrameRate(_ frameRate: Int32) {
-    let duration = CMTime(value: 1, timescale: frameRate)
+  private func updateFrameRate() {
+    let awakeFrameRate = isHot ? Self.hotFrameRate : Self.frameRate
+    let duration = CMTime(value: 1, timescale: isAwake ? awakeFrameRate : Self.dozingFrameRate)
     // The camera would also take fewer in a dim room.
     device.activeVideoMinFrameDuration = duration
     device.activeVideoMaxFrameDuration = duration

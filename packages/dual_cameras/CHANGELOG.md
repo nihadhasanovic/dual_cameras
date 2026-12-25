@@ -6,6 +6,9 @@ New:
 
 * The secondary camera can be anywhere, at any size, also moving while a clip
   records: `DualLayout` takes rectangles, round corners, a border and an opacity.
+* One camera can sleep: `initialize(isSecondaryAwake: false)` and `setAwake` turn
+  the second one on and off, also while a clip records.
+* `takePhoto(mirrorFront: false)` for a front camera photo that is no mirror.
 * Zoom and focus for each camera, and the torch.
 * Each camera is a Flutter texture of its own, for smooth previews made of
   widgets.

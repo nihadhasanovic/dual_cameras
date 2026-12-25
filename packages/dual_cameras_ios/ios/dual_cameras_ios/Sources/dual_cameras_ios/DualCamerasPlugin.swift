@@ -115,6 +115,13 @@ extension DualCamerasPlugin: DualCameraHostApi {
     }
   }
 
+  func setAwake(
+    sessionId: Int64, lens: CameraLens, isAwake: Bool,
+    completion: @escaping (Result<Void, Error>) -> Void
+  ) {
+    withSession(sessionId, completion) { $0.setAwake(lens, isAwake, completion) }
+  }
+
   func setLayout(
     sessionId: Int64, layout: LayoutMessage, completion: @escaping (Result<Void, Error>) -> Void
   ) {
@@ -150,8 +157,10 @@ extension DualCamerasPlugin: DualCameraHostApi {
     }
   }
 
-  func takePhoto(sessionId: Int64, completion: @escaping (Result<String, Error>) -> Void) {
-    withSession(sessionId, completion) { $0.takePhoto(completion) }
+  func takePhoto(
+    sessionId: Int64, mirrorFront: Bool, completion: @escaping (Result<String, Error>) -> Void
+  ) {
+    withSession(sessionId, completion) { $0.takePhoto(mirrorFront: mirrorFront, completion) }
   }
 
   func startRecording(sessionId: Int64, completion: @escaping (Result<Void, Error>) -> Void) {

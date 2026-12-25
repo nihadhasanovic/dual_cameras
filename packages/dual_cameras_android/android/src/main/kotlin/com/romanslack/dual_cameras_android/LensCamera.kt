@@ -1,6 +1,7 @@
 package com.romanslack.dual_cameras_android
 
 import android.annotation.SuppressLint
+import android.graphics.ImageFormat
 import android.graphics.Rect
 import android.graphics.SurfaceTexture
 import android.hardware.camera2.CameraAccessException
@@ -10,6 +11,7 @@ import android.hardware.camera2.CameraDevice
 import android.hardware.camera2.CameraManager
 import android.hardware.camera2.CaptureRequest
 import android.hardware.camera2.params.MeteringRectangle
+import android.media.ImageReader
 import android.os.Build
 import android.os.Handler
 import android.util.Range
@@ -23,7 +25,7 @@ import kotlin.math.abs
  */
 internal class LensCamera(
     private val manager: CameraManager,
-    private val cameraId: String,
+    val cameraId: String,
     private val handler: Handler,
     private val onFailed: (CameraFailedException) -> Unit,
 ) {
@@ -127,30 +129,47 @@ internal class LensCamera(
 
     /**
      * Sends frames of [size] to [surface] until the camera closes. When the phone refuses that,
-     * it tries the surface of [openOtherSurface], if there is one.
+     * calls [onRefused], which can start the camera in another way. Without it, the camera fails.
      */
     @Suppress("DEPRECATION")
-    fun start(surface: Surface, size: Size, openOtherSurface: (() -> Surface)?) {
+    fun start(surface: Surface, size: Size, onRefused: (() -> Unit)?) {
         val device = device ?: return
         frameSize = size
-        val onRefused: (String?) -> Unit = { reason ->
-            if (openOtherSurface == null) {
+        val refuse: (String?) -> Unit = { reason ->
+            if (onRefused == null) {
                 fail("it cannot send its pictures ($reason)", isPhonesFault = true)
             } else if (!isClosed) {
-                start(openOtherSurface(), size, openOtherSurface = null)
+                onRefused()
             }
         }
         try {
             device.createCaptureSession(
-                listOf(surface), sessionCallback(device, surface, onRefused), handler,
+                listOf(surface), sessionCallback(device, surface, refuse), handler,
             )
         } catch (error: CameraAccessException) {
             // Some phones refuse the second camera here instead of in the callback.
-            onRefused(error.message)
+            refuse(error.message)
         } catch (error: IllegalArgumentException) {
-            onRefused(error.message)
+            refuse(error.message)
         }
     }
+
+    /**
+     * Does [start] anew for a running camera, which keeps its settings. Phones skip setting up a
+     * surface the camera already has, so it gets another one in between.
+     */
+    @Suppress("DEPRECATION")
+    fun restart(surface: Surface, size: Size, onRefused: () -> Unit) =
+        ImageReader.newInstance(size.width, size.height, ImageFormat.PRIVATE, 1).use { between ->
+            val callback = object : CameraCaptureSession.StateCallback() {
+                override fun onConfigured(session: CameraCaptureSession) = Unit
+                override fun onConfigureFailed(session: CameraCaptureSession) = Unit
+            }
+            ignoreClosing {
+                device?.createCaptureSession(listOf(between.surface), callback, handler)
+            }
+            start(surface, size, onRefused)
+        }
 
     private fun sessionCallback(
         device: CameraDevice,
@@ -160,7 +179,7 @@ internal class LensCamera(
         override fun onConfigured(session: CameraCaptureSession) {
             if (isClosed) return
             this@LensCamera.session = session
-            ignoreClosing { request = createRequest(device, surface) }
+            ignoreClosing { request = request ?: createRequest(device, surface) }
             applySettings()
         }
 
@@ -220,7 +239,13 @@ internal class LensCamera(
         request = null
         device?.close()
         device = null
-        if (isOpening) this.onClosed = onClosed else onClosed()
+        if (!isOpening) return onClosed()
+        // A session can close while its camera is still falling asleep.
+        val onClosedBefore = this.onClosed
+        this.onClosed = {
+            onClosedBefore()
+            onClosed()
+        }
     }
 
     private fun focusContinuously() = change {

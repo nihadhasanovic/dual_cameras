@@ -32,7 +32,7 @@ class _FakePlatform extends DualCamerasPlatform {
 
   @override
   Future<SessionInfo> initialize(SessionConfig config) async {
-    calls.add('initialize');
+    calls.add(config.isSecondaryAwake ? 'initialize' : 'initialize one');
     layouts.add(config.layout);
     await opening?.future;
     final Exception? error = openError;
@@ -45,6 +45,10 @@ class _FakePlatform extends DualCamerasPlatform {
         );
     return SessionInfo(id: 7, back: lens(1), front: lens(2));
   }
+
+  @override
+  Future<void> setAwake(int sessionId, CameraLens lens, bool isAwake) async =>
+      calls.add('${lens.name} awake: $isAwake');
 
   @override
   Future<void> setLayout(int sessionId, LayoutMessage layout) async =>
@@ -65,7 +69,10 @@ class _FakePlatform extends DualCamerasPlatform {
   }
 
   @override
-  Future<String> takePhoto(int sessionId) async => '/tmp/shot.jpg';
+  Future<String> takePhoto(int sessionId, {required bool mirrorFront}) async {
+    calls.add('photo, mirrored: $mirrorFront');
+    return '/tmp/shot.jpg';
+  }
 
   @override
   Future<void> dispose(int sessionId) async => calls.add('dispose $sessionId');
@@ -98,6 +105,24 @@ void main() {
     expect(camera.value.isInitialized, isTrue);
     expect(camera.value[CameraLens.back]!.textureId, 1);
     expect(camera.value[CameraLens.front]!.textureId, 2);
+  });
+
+  test('one camera can sleep from the start and wake later', () async {
+    await camera.initialize(isSecondaryAwake: false);
+    await camera.setAwake(CameraLens.front, true);
+    await camera.setAwake(CameraLens.back, false);
+
+    expect(platform.calls,
+        ['initialize one', 'front awake: true', 'back awake: false']);
+  });
+
+  test('a photo is mirrored like the preview unless told otherwise', () async {
+    await camera.initialize();
+    await camera.takePhoto();
+    await camera.takePhoto(mirrorFront: false);
+
+    expect(platform.calls.skip(1),
+        ['photo, mirrored: true', 'photo, mirrored: false']);
   });
 
   test('can be opened again after it failed, but not twice', () async {

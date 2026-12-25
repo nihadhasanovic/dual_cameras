@@ -136,6 +136,11 @@ internal class FramePacer {
         return true
     }
 
+    /** Has the clip go on with the primary camera's next frame when [lens] set the pace. */
+    fun forget(lens: CameraLens) {
+        if (pace == lens) pace = null
+    }
+
     private companion object {
         const val MAX_FRAMES_BEHIND = 2
     }

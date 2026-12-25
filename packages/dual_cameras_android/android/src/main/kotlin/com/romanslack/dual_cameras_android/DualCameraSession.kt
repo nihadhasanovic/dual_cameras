@@ -18,9 +18,9 @@ import java.util.concurrent.Executors
 import java.util.concurrent.RejectedExecutionException
 
 /**
- * The front and the back camera, open at the same time. Used on the main thread, where the
- * callbacks are called too. The cameras take a while to open and close, so that happens on the
- * thread of [cameraHandler], which all sessions share to follow one another.
+ * The front and the back camera, open at the same time unless one of them sleeps. Used on the main
+ * thread, where the callbacks are called too. The cameras take a while to open and close, so that
+ * happens on the thread of [cameraHandler], which all sessions share to follow one another.
  */
 internal class DualCameraSession(
     val id: Long,
@@ -47,22 +47,38 @@ internal class DualCameraSession(
         DualCameraLayout(config.layout, config.resolution),
         config.reportStats,
         object : DualCameraRenderer.Listener {
-            override fun onStarted() = finishOpening(Result.success(Unit))
-            override fun onFailed(error: Exception) = fail("drawing_failed", error)
+            override fun onFailed(error: Exception, lens: CameraLens?) =
+                fail("drawing_failed", error, lens)
+
             override fun onStats(stats: FrameStats) = listener.onStats(stats)
         },
     )
 
-    /** Set on the thread of [cameraHandler], once before the cameras open. */
+    /** Both, a sleeping one closed. Only written on the thread of [cameraHandler]. */
     @Volatile
     private var cameras: Map<CameraLens, LensCamera> = emptyMap()
+
+    /**
+     * The cameras that deliver frames, or will once the session is open. Only written on the main
+     * thread.
+     */
+    @Volatile
+    private var awakeLenses: Set<CameraLens> =
+        if (config.isSecondaryAwake) CameraLens.entries.toSet() else setOf(config.layout.primary)
+
+    /** Those on their way to join [awakeLenses]. */
+    private val wakings = mutableMapOf<CameraLens, Waking>()
 
     // The next two are only used on the thread of [cameraHandler].
     private val inputs = mutableMapOf<CameraLens, DualCameraRenderer.CameraInput>()
     private val history by lazy { OpeningHistory(context) }
     private var onOpened: ((Result<Unit>) -> Unit)? = null
     private val openTimeout = Runnable {
-        fail("camera_error", CameraFailedException("The cameras did not start", isPhonesFault = true))
+        fail(
+            "camera_error",
+            CameraFailedException("The cameras did not start", isPhonesFault = true),
+            lens = null,
+        )
     }
 
     /** Only written on the main thread. */
@@ -72,7 +88,16 @@ internal class DualCameraSession(
     /** Only used on [fileExecutor]. */
     private var recorder: DualCameraRecorder? = null
 
-    /** What the open [lens] can do. */
+    /** A camera between its sleep and its first frame. */
+    private class Waking(val lens: CameraLens) {
+        val onDone = mutableListOf<(Result<Unit>) -> Unit>()
+
+        /** Only written on the main thread. */
+        @Volatile
+        var isOver = false
+    }
+
+    /** What [lens] can do. */
     fun infoOf(lens: CameraLens): LensInfo {
         val camera = cameras.getValue(lens)
         return LensInfo(
@@ -83,10 +108,10 @@ internal class DualCameraSession(
         )
     }
 
-    /** Opens both cameras and calls [onOpened] once both deliver frames, or with what failed. */
+    /** Opens the cameras and calls [onOpened] once they deliver frames, or with what failed. */
     fun open(onOpened: (Result<Unit>) -> Unit) {
         this.onOpened = onOpened
-        cameraHandler.post { if (!isClosed) reportFailure(::openCameras) }
+        cameraHandler.post { if (!isClosed) reportFailure { openCameras() } }
     }
 
     private fun openCameras() {
@@ -94,33 +119,54 @@ internal class DualCameraSession(
         val ids = checkNotNull(findCameras(context, manager)) {
             "The phone cannot open both cameras"
         }
-        val cameras = ids.mapValues { (_, id) ->
-            LensCamera(manager, id, cameraHandler, ::reportFailure)
-        }
-        this.cameras = cameras
+        cameras = ids.mapValues { (lens, id) -> createCamera(manager, lens, id) }
         history.onOpening()
         // Counts from here, as the cameras of the session before may take a while to close.
         mainHandler.postDelayed(openTimeout, OPEN_TIMEOUT_MS)
+        val lenses = awakeLenses
         var openCount = 0
-        cameras.values.forEach { camera ->
+        lenses.forEach { lens ->
             // Phones want both cameras open before the first one starts.
-            camera.open { if (++openCount == cameras.size) reportFailure(::startCameras) }
+            cameras.getValue(lens).open {
+                if (++openCount == lenses.size) reportFailure { startCameras(lenses) }
+            }
         }
     }
 
-    private fun startCameras() {
-        cameras.forEach { (lens, camera) ->
-            val size = camera.frameSizeFor(config.resolution)
-            val canUseVideoFrames = Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
-                history.canUseVideoFrames
-            camera.start(
-                openInput(lens, size, camera.sensorOrientation.takeIf { canUseVideoFrames }),
-                size,
-                openOtherSurface = {
-                    history.onVideoFramesRefused()
-                    openInput(lens, size)
-                }.takeIf { canUseVideoFrames },
-            )
+    private fun createCamera(manager: CameraManager, lens: CameraLens, id: String) =
+        LensCamera(manager, id, cameraHandler) { reportFailure(it, lens) }
+
+    private fun startCameras(lenses: Set<CameraLens>) {
+        var startedCount = 0
+        val onFirstFrame = {
+            if (++startedCount == lenses.size) finishOpening(Result.success(Unit))
+        }
+        lenses.forEach { startCamera(it, onFirstFrame) }
+    }
+
+    /**
+     * Starts the open camera of [lens], which calls [onFirstFrame] on the main thread. When the
+     * phone refuses that, calls [onRefused]. Without it, the camera fails.
+     */
+    private fun startCamera(
+        lens: CameraLens,
+        onFirstFrame: () -> Unit,
+        onRefused: (() -> Unit)? = null,
+    ) {
+        val camera = cameras.getValue(lens)
+        val size = camera.frameSizeFor(config.resolution)
+        val startWithPreviewFrames = {
+            camera.start(openInput(lens, size, onFirstFrame = onFirstFrame), size, onRefused)
+        }
+        val canUseVideoFrames = Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
+            history.canUseVideoFrames
+        if (!canUseVideoFrames) return startWithPreviewFrames()
+        camera.start(openInput(lens, size, camera.sensorOrientation, onFirstFrame), size) {
+            reportFailure(lens) {
+                // While there is another way to start, the frames may not be at fault.
+                if (onRefused == null) history.onVideoFramesRefused()
+                startWithPreviewFrames()
+            }
         }
     }
 
@@ -129,24 +175,134 @@ internal class DualCameraSession(
         lens: CameraLens,
         size: Size,
         videoSensorOrientation: Int? = null,
+        onFirstFrame: () -> Unit,
     ): Surface {
         renderer.runOnDrawingThread {
             inputs.remove(lens)?.let { renderer.closeInput(lens, it) }
-            inputs[lens] = renderer.openInput(lens, size, videoSensorOrientation)
+            inputs[lens] = renderer.openInput(lens, size, videoSensorOrientation, onFirstFrame)
         }
         return checkNotNull(inputs[lens]) { "Drawing is stuck" }.frames.surface
     }
 
-    private fun reportFailure(block: () -> Unit) {
+    private fun reportFailure(lens: CameraLens? = null, block: () -> Unit) {
         try {
             block()
         } catch (error: Exception) {
-            reportFailure(error)
+            reportFailure(error, lens)
         }
     }
 
-    private fun reportFailure(error: Exception) {
-        mainHandler.post { fail("camera_error", error) }
+    private fun reportFailure(error: Exception, lens: CameraLens?) {
+        mainHandler.post { fail("camera_error", error, lens) }
+    }
+
+    /**
+     * Wakes the camera of [lens], or puts it to sleep, and calls [onDone] once it delivers frames,
+     * or no longer does. The other camera goes on.
+     */
+    fun setAwake(lens: CameraLens, isAwake: Boolean, onDone: (Result<Unit>) -> Unit) =
+        if (isAwake) wake(lens, onDone) else putToSleep(lens, onDone)
+
+    private fun wake(lens: CameraLens, onAwake: (Result<Unit>) -> Unit) {
+        if (lens in awakeLenses) return onAwake(Result.success(Unit))
+        wakings[lens]?.let {
+            it.onDone += onAwake
+            return
+        }
+        val waking = Waking(lens)
+        waking.onDone += onAwake
+        wakings[lens] = waking
+        val timeout = CameraFailedException("The camera did not start", isPhonesFault = true)
+        mainHandler.postDelayed(
+            { finishWaking(waking, Result.failure(timeout)) },
+            OPEN_TIMEOUT_MS,
+        )
+        cameraHandler.post { openCamera(waking) }
+    }
+
+    private fun openCamera(waking: Waking) {
+        val lens = waking.lens
+        val sleeping = cameras.getValue(lens)
+        // It may still be falling asleep.
+        sleeping.close {
+            if (waking.isOver) return@close
+            reportFailure(lens) {
+                check(!history.isHopeless) { "The phone cannot open both cameras" }
+                val manager = context.getSystemService(CameraManager::class.java)
+                val camera = createCamera(manager, lens, sleeping.cameraId)
+                cameras = cameras + (lens to camera)
+                history.onOpening()
+                camera.open { reportFailure(lens) { startNextToOther(waking) } }
+            }
+        }
+    }
+
+    private fun startNextToOther(waking: Waking) {
+        val lens = waking.lens
+        val onFirstFrame = { finishWaking(waking, Result.success(Unit)) }
+        startCamera(lens, onFirstFrame) {
+            if (!waking.isOver) {
+                reportFailure(lens) {
+                    restartOtherThan(lens)
+                    startCamera(lens, onFirstFrame)
+                }
+            }
+        }
+    }
+
+    /**
+     * Phones promise that both cameras run only when both were open before one of them started. So
+     * the running one starts anew once [lens] is open, for which its picture stands still a moment.
+     *
+     * shortcut: it stays open meanwhile, though Android wants it closed and opened too; do that if
+     * a phone still refuses, as the picture then stands still for longer.
+     */
+    private fun restartOtherThan(lens: CameraLens) {
+        val input = inputs[lens.other] ?: return
+        val camera = cameras.getValue(lens.other)
+        camera.restart(input.frames.surface, input.bufferSize) {
+            // Rather one camera than none.
+            closeCamera(lens)
+            reportFailure(
+                CameraFailedException("The cameras do not run together", isPhonesFault = true),
+                lens,
+            )
+            reportFailure(lens.other) {
+                camera.start(input.frames.surface, input.bufferSize, onRefused = null)
+            }
+        }
+    }
+
+    /** Tells those who wait for [waking] how it went. A camera that failed sleeps again. */
+    private fun finishWaking(waking: Waking, outcome: Result<Unit>) {
+        if (waking.isOver) return
+        waking.isOver = true
+        wakings.remove(waking.lens)
+        if (outcome.isSuccess) awakeLenses += waking.lens
+        noteInHistory(outcome)
+        if (outcome.isFailure) cameraHandler.post { closeCamera(waking.lens) }
+        waking.onDone.forEach { it(outcome) }
+    }
+
+    private fun putToSleep(lens: CameraLens, onAsleep: (Result<Unit>) -> Unit) {
+        wakings[lens]?.let {
+            val error = IllegalStateException("The camera went back to sleep")
+            finishWaking(it, Result.failure(error))
+        }
+        awakeLenses -= lens
+        cameraHandler.post {
+            closeCamera(lens) { mainHandler.post { onAsleep(Result.success(Unit)) } }
+        }
+    }
+
+    private fun closeCamera(lens: CameraLens, onClosed: () -> Unit = {}) {
+        // Closing takes a while, in which a clip already goes on without this camera.
+        renderer.runOnDrawingThread { renderer.stopDrawing(lens) }
+        cameras.getValue(lens).close {
+            val input = inputs.remove(lens)
+            if (input != null) renderer.runOnDrawingThread { renderer.closeInput(lens, input) }
+            onClosed()
+        }
     }
 
     fun setLayout(layout: LayoutMessage) {
@@ -163,20 +319,24 @@ internal class DualCameraSession(
         x, y, isMirrored = lens == CameraLens.FRONT && renderer.layout.mirrorFront,
     )
 
-    /** Saves the current picture and calls [onSaved] with the file's path. */
-    fun takePhoto(onSaved: (Result<String>) -> Unit) = renderer.takePhoto { photo ->
-        runOnFileThread(onSaved) {
-            val file = createFile("jpg")
-            val isSaved = file.outputStream().use {
-                photo.getOrThrow().compress(Bitmap.CompressFormat.JPEG, JPEG_QUALITY, it)
+    /**
+     * Saves the current picture, with [mirrorFront] in place of the layout's, and calls [onSaved]
+     * with the file's path.
+     */
+    fun takePhoto(mirrorFront: Boolean, onSaved: (Result<String>) -> Unit) =
+        renderer.takePhoto(mirrorFront) { photo ->
+            runOnFileThread(onSaved) {
+                val file = createFile("jpg")
+                val isSaved = file.outputStream().use {
+                    photo.getOrThrow().compress(Bitmap.CompressFormat.JPEG, JPEG_QUALITY, it)
+                }
+                if (!isSaved) {
+                    file.delete()
+                    throw IOException("The photo could not be saved")
+                }
+                file.path
             }
-            if (!isSaved) {
-                file.delete()
-                throw IOException("The photo could not be saved")
-            }
-            file.path
         }
-    }
 
     fun startRecording(onStarted: (Result<Unit>) -> Unit) = runOnFileThread(onStarted) {
         check(recorder == null) { "A recording is already running" }
@@ -227,7 +387,9 @@ internal class DualCameraSession(
     /** Closes the cameras and calls [onClosed] once others can open them. */
     fun close(onClosed: () -> Unit) {
         isClosed = true
-        finishOpening(Result.failure(IllegalStateException("The cameras were closed")))
+        val outcome = Result.failure<Unit>(IllegalStateException("The cameras were closed"))
+        finishOpening(outcome)
+        wakings.values.toList().forEach { finishWaking(it, outcome) }
         renderer.close()
         cameraHandler.post {
             if (cameras.isEmpty()) return@post finishClosing(onClosed)
@@ -249,26 +411,37 @@ internal class DualCameraSession(
     }
 
     private fun cameraOf(lens: CameraLens): LensCamera =
-        checkNotNull(cameras[lens]) { "The cameras are closed" }
+        checkNotNull(cameras[lens].takeIf { lens in awakeLenses }) { "The cameras are closed" }
 
     private fun finishOpening(outcome: Result<Unit>) {
         mainHandler.removeCallbacks(openTimeout)
         val onOpened = onOpened ?: return
         this.onOpened = null
+        noteInHistory(outcome)
+        onOpened(outcome)
+    }
+
+    private fun noteInHistory(outcome: Result<Unit>) {
+        val areBothOpen = awakeLenses.size == CameraLens.entries.size
         val error = outcome.exceptionOrNull()
         cameraHandler.post {
             if (error == null) {
-                history.onOpened()
+                history.onOpened(areBothOpen)
             } else {
                 history.onFailed((error as? CameraFailedException)?.isPhonesFault == true)
             }
         }
-        onOpened(outcome)
     }
 
-    /** Ends opening the cameras with [error], or reports it once they are open. */
-    private fun fail(code: String, error: Exception) {
+    /**
+     * Ends opening the cameras, or waking [lens], with [error], or reports it once they are open.
+     * Leaves [lens] out when the error is not about one of them.
+     */
+    private fun fail(code: String, error: Exception, lens: CameraLens?) {
         if (isClosed) return
+        wakings[lens]?.let { return finishWaking(it, Result.failure(error)) }
+        // It fell asleep in the meantime.
+        if (lens != null && lens !in awakeLenses) return
         if (onOpened == null) return listener.onError(code, error.message ?: code)
         finishOpening(Result.failure(error))
     }

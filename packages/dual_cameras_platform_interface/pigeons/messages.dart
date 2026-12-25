@@ -112,6 +112,7 @@ class LayoutMessage {
 class SessionConfig {
   SessionConfig({
     required this.layout,
+    required this.isSecondaryAwake,
     required this.resolution,
     required this.codec,
     required this.recordAudio,
@@ -120,6 +121,10 @@ class SessionConfig {
   });
 
   LayoutMessage layout;
+
+  /// Whether the camera that is not [LayoutMessage.primary] delivers frames from
+  /// the start, or sleeps until [DualCameraHostApi.setAwake].
+  bool isSecondaryAwake;
   DualResolution resolution;
   VideoCodec codec;
   bool recordAudio;
@@ -176,10 +181,15 @@ abstract class DualCameraHostApi {
   @async
   CameraCapabilities probeSupport();
 
-  /// Opens both cameras. Completes once both deliver frames, and closes cameras
-  /// that were still open.
+  /// Opens the cameras. Completes once those that are awake deliver frames, and
+  /// closes cameras that were still open.
   @async
   SessionInfo initialize(SessionConfig config);
+
+  /// Wakes a camera, or puts it to sleep, without a gap in the frames of the
+  /// other one. Completes once it delivers frames, or no longer does.
+  @async
+  void setAwake(int sessionId, CameraLens lens, bool isAwake);
 
   @async
   void setLayout(int sessionId, LayoutMessage layout);
@@ -196,9 +206,10 @@ abstract class DualCameraHostApi {
   @async
   void setTorchEnabled(int sessionId, bool isEnabled);
 
-  /// Returns the path of a JPEG laid out like the preview.
+  /// Returns the path of a JPEG laid out like the preview. [mirrorFront] stands
+  /// in for [LayoutMessage.mirrorFront] in it.
   @async
-  String takePhoto(int sessionId);
+  String takePhoto(int sessionId, bool mirrorFront);
 
   @async
   void startRecording(int sessionId);

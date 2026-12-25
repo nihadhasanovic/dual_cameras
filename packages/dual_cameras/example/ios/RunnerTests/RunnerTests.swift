@@ -77,6 +77,18 @@ final class DrawingTests: XCTestCase {
     XCTAssertEqual(drawn.color(0.75, 0.75), Color(red: 128, green: 128, blue: 0))
   }
 
+  func testTurnsOnlyTheFrontPictureAround() throws {
+    var layout = self.layout()
+    layout.opacity = 0
+    let half: (Double, Double) -> Color = { x, _ in x < 0.5 ? .red : .blue }
+    for (lens, left) in [(CameraLens.front, Color.blue), (.back, .red)] {
+      layout.primary = lens
+      let drawn = try DualCameraRenderer(size: size).draw(
+        layout, [.back: picture(half), .front: picture(half)], turnsFrontAround: true)
+      XCTAssertEqual(drawn.color(0.1, 0.5), left)
+    }
+  }
+
   func testKeepsPicturesUprightAndCutsThemAroundTheirCenter() throws {
     var layout = self.layout()
     // A square: of the front picture, it shows the middle of its height.
@@ -179,7 +191,7 @@ final class DrawingTests: XCTestCase {
 
   private func config(maxDurationMs: Int64 = 0) -> SessionConfig {
     SessionConfig(
-      layout: layout(), resolution: .hd720, codec: .h264, recordAudio: false,
+      layout: layout(), isSecondaryAwake: true, resolution: .hd720, codec: .h264, recordAudio: false,
       maxDurationMs: maxDurationMs, reportStats: false)
   }
 

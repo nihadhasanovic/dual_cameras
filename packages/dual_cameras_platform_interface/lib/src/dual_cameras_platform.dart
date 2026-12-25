@@ -40,9 +40,14 @@ abstract class DualCamerasPlatform extends PlatformInterface {
   Future<CameraCapabilities> probeSupport() =>
       throw UnimplementedError('probeSupport() has not been implemented.');
 
-  /// Opens both cameras; completes once both deliver frames.
+  /// Opens the cameras; completes once those that are awake deliver frames.
   Future<SessionInfo> initialize(SessionConfig config) =>
       throw UnimplementedError('initialize() has not been implemented.');
+
+  /// Wakes [lens] or puts it to sleep; completes once it delivers frames, or no
+  /// longer does.
+  Future<void> setAwake(int sessionId, CameraLens lens, bool isAwake) =>
+      throw UnimplementedError('setAwake() has not been implemented.');
 
   Future<void> setLayout(int sessionId, LayoutMessage layout) =>
       throw UnimplementedError('setLayout() has not been implemented.');
@@ -63,7 +68,8 @@ abstract class DualCamerasPlatform extends PlatformInterface {
       throw UnimplementedError('setTorchEnabled() has not been implemented.');
 
   /// Takes a photo laid out like the preview; resolves to its path.
-  Future<String> takePhoto(int sessionId) =>
+  /// [mirrorFront] stands in for that of the layout.
+  Future<String> takePhoto(int sessionId, {required bool mirrorFront}) =>
       throw UnimplementedError('takePhoto() has not been implemented.');
 
   Future<void> startRecording(int sessionId) =>

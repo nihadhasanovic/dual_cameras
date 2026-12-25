@@ -7,9 +7,10 @@ import android.os.Build
 import androidx.annotation.RequiresApi
 
 /**
- * Remembers how opening both cameras went, as many phones do not tell whether they can. Starts
- * anew when the phone gets another system or the app another version, as either may have been at
- * fault. Reads and writes files, so not on the main thread.
+ * Remembers how opening the cameras went, as many phones do not tell whether they can run both.
+ * Opening a single one counts too, as it can fail and crash in the same ways. Starts anew when the
+ * phone gets another system or the app another version, as either may have been at fault. Reads and
+ * writes files, so not on the main thread.
  */
 internal class OpeningHistory(private val context: Context) {
     private val storage = context.getSharedPreferences("dual_cameras", Context.MODE_PRIVATE)
@@ -70,8 +71,11 @@ internal class OpeningHistory(private val context: Context) {
 
     fun onVideoFramesRefused() = storage.edit().putInt(FAILURES, 1).apply()
 
-    /** Only failures in a row count, but one that ended the [VideoFrames] stays. */
-    fun onOpened() = end(minOf(failures, 1))
+    /**
+     * Only failures in a row count, but one that ended the [VideoFrames] stays. One camera alone
+     * does not end the row, as it does not show that the phone can run both.
+     */
+    fun onOpened(areBothOpen: Boolean) = end(if (areBothOpen) minOf(failures, 1) else failures)
 
     /** @param isPhonesFault whether the phone may not be able to run both cameras. */
     fun onFailed(isPhonesFault: Boolean) = end(if (isPhonesFault) failures + 1 else failures)

@@ -80,6 +80,19 @@ class DualCamerasPlugin : FlutterPlugin, ActivityAware, DualCameraHostApi {
         }
     }
 
+    override fun setAwake(
+        sessionId: Long,
+        lens: CameraLens,
+        isAwake: Boolean,
+        callback: (Result<Unit>) -> Unit,
+    ) = withSession(sessionId, callback) { session ->
+        session.setAwake(lens, isAwake) { outcome ->
+            callback(
+                outcome.recoverCatching { throw FlutterError("camera_error", it.message, null) },
+            )
+        }
+    }
+
     override fun setLayout(
         sessionId: Long,
         layout: LayoutMessage,
@@ -109,8 +122,11 @@ class DualCamerasPlugin : FlutterPlugin, ActivityAware, DualCameraHostApi {
         callback: (Result<Unit>) -> Unit,
     ) = callback(runCatching { sessionOf(sessionId).setTorchEnabled(isEnabled) })
 
-    override fun takePhoto(sessionId: Long, callback: (Result<String>) -> Unit) =
-        withSession(sessionId, callback) { it.takePhoto(callback) }
+    override fun takePhoto(
+        sessionId: Long,
+        mirrorFront: Boolean,
+        callback: (Result<String>) -> Unit,
+    ) = withSession(sessionId, callback) { it.takePhoto(mirrorFront, callback) }
 
     override fun startRecording(sessionId: Long, callback: (Result<Unit>) -> Unit) =
         withSession(sessionId, callback) { it.startRecording(callback) }

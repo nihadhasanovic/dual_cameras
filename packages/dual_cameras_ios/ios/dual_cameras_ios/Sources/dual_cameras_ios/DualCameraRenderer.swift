@@ -51,10 +51,11 @@ final class DualCameraRenderer {
   }
 
   /// Returns a new picture with both cameras in it. Waits until it is drawn, which takes a few
-  /// milliseconds, as the video encoder would not.
-  func draw(_ layout: LayoutMessage, _ pictures: [CameraLens: CVPixelBuffer]) throws
-    -> CVPixelBuffer
-  {
+  /// milliseconds, as the video encoder would not. The front camera's picture comes as mirrored as
+  /// the layout says, or the other way around with `turnsFrontAround`.
+  func draw(
+    _ layout: LayoutMessage, _ pictures: [CameraLens: CVPixelBuffer], turnsFrontAround: Bool = false
+  ) throws -> CVPixelBuffer {
     var output: CVPixelBuffer?
     CVPixelBufferPoolCreatePixelBuffer(nil, pool, &output)
     guard let output = output, let target = texture(of: output),
@@ -79,6 +80,7 @@ final class DualCameraRenderer {
       else { return }
       inputs.append(input)
       var quad = quad
+      if turnsFrontAround && lens == .front { quad.crop.x.negate() }
       encoder.setVertexBytes(&quad, length: MemoryLayout<Quad>.stride, index: 0)
       encoder.setFragmentBytes(&quad, length: MemoryLayout<Quad>.stride, index: 0)
       encoder.setFragmentTexture(CVMetalTextureGetTexture(input), index: 0)

@@ -198,6 +198,7 @@ class LayoutMessage {
 class SessionConfig {
   SessionConfig({
     required this.layout,
+    required this.isSecondaryAwake,
     required this.resolution,
     required this.codec,
     required this.recordAudio,
@@ -206,6 +207,10 @@ class SessionConfig {
   });
 
   LayoutMessage layout;
+
+  /// Whether the camera that is not [LayoutMessage.primary] delivers frames from
+  /// the start, or sleeps until [DualCameraHostApi.setAwake].
+  bool isSecondaryAwake;
 
   DualResolution resolution;
 
@@ -222,6 +227,7 @@ class SessionConfig {
   Object encode() {
     return <Object?>[
       layout,
+      isSecondaryAwake,
       resolution,
       codec,
       recordAudio,
@@ -234,11 +240,12 @@ class SessionConfig {
     result as List<Object?>;
     return SessionConfig(
       layout: result[0]! as LayoutMessage,
-      resolution: result[1]! as DualResolution,
-      codec: result[2]! as VideoCodec,
-      recordAudio: result[3]! as bool,
-      maxDurationMs: result[4]! as int,
-      reportStats: result[5]! as bool,
+      isSecondaryAwake: result[1]! as bool,
+      resolution: result[2]! as DualResolution,
+      codec: result[3]! as VideoCodec,
+      recordAudio: result[4]! as bool,
+      maxDurationMs: result[5]! as int,
+      reportStats: result[6]! as bool,
     );
   }
 }
@@ -473,8 +480,8 @@ class DualCameraHostApi {
     }
   }
 
-  /// Opens both cameras. Completes once both deliver frames, and closes cameras
-  /// that were still open.
+  /// Opens the cameras. Completes once those that are awake deliver frames, and
+  /// closes cameras that were still open.
   Future<SessionInfo> initialize(SessionConfig config) async {
     final String pigeonVar_channelName = 'dev.flutter.pigeon.dual_cameras_platform_interface.DualCameraHostApi.initialize$pigeonVar_messageChannelSuffix';
     final BasicMessageChannel<Object?> pigeonVar_channel = BasicMessageChannel<Object?>(
@@ -499,6 +506,30 @@ class DualCameraHostApi {
       );
     } else {
       return (pigeonVar_replyList[0] as SessionInfo?)!;
+    }
+  }
+
+  /// Wakes a camera, or puts it to sleep, without a gap in the frames of the
+  /// other one. Completes once it delivers frames, or no longer does.
+  Future<void> setAwake(int sessionId, CameraLens lens, bool isAwake) async {
+    final String pigeonVar_channelName = 'dev.flutter.pigeon.dual_cameras_platform_interface.DualCameraHostApi.setAwake$pigeonVar_messageChannelSuffix';
+    final BasicMessageChannel<Object?> pigeonVar_channel = BasicMessageChannel<Object?>(
+      pigeonVar_channelName,
+      pigeonChannelCodec,
+      binaryMessenger: pigeonVar_binaryMessenger,
+    );
+    final List<Object?>? pigeonVar_replyList =
+        await pigeonVar_channel.send(<Object?>[sessionId, lens, isAwake]) as List<Object?>?;
+    if (pigeonVar_replyList == null) {
+      throw _createConnectionError(pigeonVar_channelName);
+    } else if (pigeonVar_replyList.length > 1) {
+      throw PlatformException(
+        code: pigeonVar_replyList[0]! as String,
+        message: pigeonVar_replyList[1] as String?,
+        details: pigeonVar_replyList[2],
+      );
+    } else {
+      return;
     }
   }
 
@@ -593,8 +624,9 @@ class DualCameraHostApi {
     }
   }
 
-  /// Returns the path of a JPEG laid out like the preview.
-  Future<String> takePhoto(int sessionId) async {
+  /// Returns the path of a JPEG laid out like the preview. [mirrorFront] stands
+  /// in for [LayoutMessage.mirrorFront] in it.
+  Future<String> takePhoto(int sessionId, bool mirrorFront) async {
     final String pigeonVar_channelName = 'dev.flutter.pigeon.dual_cameras_platform_interface.DualCameraHostApi.takePhoto$pigeonVar_messageChannelSuffix';
     final BasicMessageChannel<Object?> pigeonVar_channel = BasicMessageChannel<Object?>(
       pigeonVar_channelName,
@@ -602,7 +634,7 @@ class DualCameraHostApi {
       binaryMessenger: pigeonVar_binaryMessenger,
     );
     final List<Object?>? pigeonVar_replyList =
-        await pigeonVar_channel.send(<Object?>[sessionId]) as List<Object?>?;
+        await pigeonVar_channel.send(<Object?>[sessionId, mirrorFront]) as List<Object?>?;
     if (pigeonVar_replyList == null) {
       throw _createConnectionError(pigeonVar_channelName);
     } else if (pigeonVar_replyList.length > 1) {

@@ -80,7 +80,8 @@ class DualCameraValue {
 }
 
 /// Opens the front and the back camera together and records both into one clip
-/// or photo.
+/// or photo. One of them can sleep, for pictures of a single camera; it wakes
+/// without a gap in the clip, see [setAwake].
 ///
 /// ```dart
 /// if (!await DualCameraController.isSupported()) { /* use one camera */ }
@@ -132,10 +133,14 @@ class DualCameraController extends ValueNotifier<DualCameraValue> {
   /// with [recordAudio], the microphone permission must be granted. After a
   /// failure it can be tried again.
   ///
+  /// Without [isSecondaryAwake], [DualLayout.secondary] sleeps until
+  /// [setAwake] wakes it. The pictures are then those of one camera.
+  ///
   /// With [maxDuration], a clip ends by itself at that length. It still has to
   /// be fetched with [stopRecording]. [reportStats] fills
   /// [DualCameraValue.stats].
   Future<void> initialize({
+    bool isSecondaryAwake = true,
     DualResolution resolution = DualResolution.hd1080,
     VideoCodec codec = VideoCodec.h264,
     bool recordAudio = true,
@@ -153,6 +158,7 @@ class DualCameraController extends ValueNotifier<DualCameraValue> {
       final SessionInfo session = await _platform.initialize(
         SessionConfig(
           layout: openedLayout.toMessage(),
+          isSecondaryAwake: isSecondaryAwake,
           resolution: resolution,
           codec: codec,
           recordAudio: recordAudio,
@@ -173,6 +179,15 @@ class DualCameraController extends ValueNotifier<DualCameraValue> {
       opening.complete();
     }
   }
+
+  /// Wakes [lens] or puts it to sleep, also while recording: the other camera
+  /// goes on without a gap. Completes once [lens] delivers pictures, or no
+  /// longer does.
+  ///
+  /// A sleeping camera saves power. It leaves its place in the layout empty,
+  /// so hide it there, or make the other one [DualLayout.primary], first.
+  Future<void> setAwake(CameraLens lens, bool isAwake) =>
+      _platform.setAwake(_openSessionId, lens, isAwake);
 
   /// Moves the cameras in the picture, also while recording. Call it for every
   /// frame of an animation to have the clip show it too. Does nothing after
@@ -203,8 +218,13 @@ class DualCameraController extends ValueNotifier<DualCameraValue> {
   Future<void> setTorchEnabled(bool isEnabled) =>
       _platform.setTorchEnabled(_openSessionId, isEnabled);
 
-  /// Takes a photo laid out like the preview; returns the path of a JPEG.
-  Future<String> takePhoto() => _platform.takePhoto(_openSessionId);
+  /// Takes a photo laid out like the preview; returns the path of a JPEG. With
+  /// [mirrorFront], the front camera comes as a mirror or not, whatever
+  /// [DualLayout.mirrorFront] says: a mirror turns writing around.
+  Future<String> takePhoto({bool? mirrorFront}) => _platform.takePhoto(
+        _openSessionId,
+        mirrorFront: mirrorFront ?? value.layout.mirrorFront,
+      );
 
   Future<void> startRecording() async {
     final Future<void> start = _platform.startRecording(_openSessionId);

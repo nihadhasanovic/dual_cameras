@@ -42,11 +42,8 @@ internal class DualCameraRenderer(
 ) {
     /** Called on the main thread. */
     interface Listener {
-        /** Both cameras deliver frames. */
-        fun onStarted()
-
-        /** The phone cannot draw the cameras. */
-        fun onFailed(error: Exception)
+        /** The phone cannot draw the camera of [lens], or either of them without one. */
+        fun onFailed(error: Exception, lens: CameraLens?)
 
         /** Called once a second, if asked for. */
         fun onStats(stats: FrameStats)
@@ -82,8 +79,8 @@ internal class DualCameraRenderer(
     /** Surfaces a camera may still write to; the context must outlive them. */
     private var openInputCount = 0
     private var recording: Recording? = null
+    private var drawnLayout = layout
     private val meter = if (reportStats) FrameMeter() else null
-    private var hasStarted = false
     private var isClosed = false
 
     /** What one camera delivers. */
@@ -91,6 +88,7 @@ internal class DualCameraRenderer(
         val textureId: Int,
         val bufferSize: Size,
         val frames: CameraFrames,
+        val onFirstFrame: () -> Unit,
     ) {
         var hasFrame = false
 
@@ -131,15 +129,20 @@ internal class DualCameraRenderer(
         runOnDrawingThread {
             val recording = recording ?: return@runOnDrawingThread
             // A clip needs a frame, even one stopped before the camera delivered the next.
-            if (!recording.hasFrame) drawRecordingFrame(recording, layout, System.nanoTime())
+            if (!recording.hasFrame) {
+                drawRecordingFrame(recording, layoutToDraw(), System.nanoTime())
+            }
             this.recording = null
             destroySurface(recording.surface)
         }
     }
 
-    /** Draws the current picture and hands it to [onPhoto] on the drawing thread. */
-    fun takePhoto(onPhoto: (Result<Bitmap>) -> Unit) {
-        val isPosted = handler.post { onPhoto(runCatching { drawPhoto() }) }
+    /**
+     * Draws the current picture, with [mirrorFront] in place of the layout's, and hands it to
+     * [onPhoto] on the drawing thread.
+     */
+    fun takePhoto(mirrorFront: Boolean, onPhoto: (Result<Bitmap>) -> Unit) {
+        val isPosted = handler.post { onPhoto(runCatching { drawPhoto(mirrorFront) }) }
         if (!isPosted) onPhoto(Result.failure(IllegalStateException("The cameras are closed")))
     }
 
@@ -181,18 +184,20 @@ internal class DualCameraRenderer(
         try {
             block()
         } catch (error: RuntimeException) {
-            mainHandler.post { listener.onFailed(error) }
+            mainHandler.post { listener.onFailed(error, lens = null) }
         }
     }
 
     /**
      * Lets a camera write frames of [bufferSize]: [VideoFrames] when its [videoSensorOrientation]
-     * is given, else [PreviewFrames]. Only on the drawing thread.
+     * is given, else [PreviewFrames]. Calls [onFirstFrame] on the main thread once the preview
+     * shows one. Only on the drawing thread.
      */
     fun openInput(
         lens: CameraLens,
         bufferSize: Size,
         videoSensorOrientation: Int? = null,
+        onFirstFrame: () -> Unit,
     ): CameraInput {
         check(!isClosed && program != 0) { "The cameras are closed" }
         val textureId = createCameraTexture()
@@ -208,15 +213,26 @@ internal class DualCameraRenderer(
             } else {
                 PreviewFrames(textureId, bufferSize, handler, onFrame)
             }
-        val input = CameraInput(textureId, bufferSize, frames)
+        val input = CameraInput(textureId, bufferSize, frames, onFirstFrame)
         inputs[lens] = input
         openInputCount++
         return input
     }
 
+    /**
+     * Draws [lens] no more and lets a clip go on with the other camera, before this one closes.
+     * Only on the drawing thread.
+     */
+    fun stopDrawing(lens: CameraLens) {
+        inputs.remove(lens)
+        recording?.pacer?.forget(lens)
+    }
+
     /** Only on the drawing thread, once the camera writes no more frames. */
     fun closeInput(lens: CameraLens, input: CameraInput) {
         if (inputs[lens] === input) inputs.remove(lens)
+        // Its last frame would show again when the camera comes back.
+        if (input.hasFrame) previews[lens]?.let(::clear)
         input.frames.close()
         GLES20.glDeleteTextures(1, intArrayOf(input.textureId), 0)
         openInputCount--
@@ -231,7 +247,7 @@ internal class DualCameraRenderer(
         } catch (error: RuntimeException) {
             // Its next frames would fail too.
             inputs.remove(lens)
-            mainHandler.post { listener.onFailed(error) }
+            mainHandler.post { listener.onFailed(error, lens) }
         }
     }
 
@@ -239,9 +255,10 @@ internal class DualCameraRenderer(
         makeCurrent(idleSurface)
         val drawStartNs = System.nanoTime()
         val cameraTimestampNs = input.frames.showNext() ?: return
+        val isFirstFrame = !input.hasFrame
         input.hasFrame = true
 
-        val layout = layout
+        val layout = layoutToDraw()
         previews[lens]?.let { preview ->
             makeCurrent(preview)
             GLES20.glViewport(0, 0, picture.width, picture.height)
@@ -259,10 +276,15 @@ internal class DualCameraRenderer(
             }
         }
 
-        if (!hasStarted && inputs.size == 2 && inputs.values.all { it.hasFrame }) {
-            hasStarted = true
-            mainHandler.post(listener::onStarted)
-        }
+        if (isFirstFrame) mainHandler.post(input.onFirstFrame)
+    }
+
+    /** The latest [layout]. One whose primary camera has yet to wake waits for its first frame. */
+    private fun layoutToDraw(): DualCameraLayout {
+        fun hasPicture(layout: DualCameraLayout) = inputs[layout.primary]?.hasFrame == true
+        val latest = layout
+        if (hasPicture(latest) || !hasPicture(drawnLayout)) drawnLayout = latest
+        return drawnLayout
     }
 
     private fun drawRecordingFrame(
@@ -272,7 +294,7 @@ internal class DualCameraRenderer(
     ) {
         makeCurrent(recording.surface)
         GLES20.glViewport(0, 0, recording.width, recording.height)
-        drawPicture(layout, turn = sideways)
+        drawPicture(layout, layout.mirrorFront, turn = sideways)
         EGLExt.eglPresentationTimeANDROID(
             display,
             recording.surface,
@@ -282,15 +304,15 @@ internal class DualCameraRenderer(
         recording.hasFrame = true
     }
 
-    private fun drawPhoto(): Bitmap {
-        val layout = layout
+    private fun drawPhoto(mirrorFront: Boolean): Bitmap {
+        val layout = layoutToDraw()
         check(!isClosed && inputs[layout.primary]?.hasFrame == true) { "The cameras are closed" }
         val surface = createBuffer(picture.width, picture.height)
         try {
             makeCurrent(surface)
             GLES20.glViewport(0, 0, picture.width, picture.height)
             // Pixels are read from the bottom row up, so an upside down picture reads upright.
-            drawPicture(layout, turn = upsideDown)
+            drawPicture(layout, mirrorFront, turn = upsideDown)
             val pixels = ByteBuffer.allocateDirect(picture.width * picture.height * 4)
                 .order(ByteOrder.nativeOrder())
             GLES20.glReadPixels(
@@ -310,13 +332,13 @@ internal class DualCameraRenderer(
         }
     }
 
-    /** Draws both cameras as [layout] says. */
-    private fun drawPicture(layout: DualCameraLayout, turn: FloatArray) {
+    /** Draws the cameras that are awake as [layout] says, but for its mirrorFront. */
+    private fun drawPicture(layout: DualCameraLayout, mirrorFront: Boolean, turn: FloatArray) {
         GLES20.glClearColor(0f, 0f, 0f, 1f)
         GLES20.glClear(GLES20.GL_COLOR_BUFFER_BIT)
         val primary = layout.primary
         inputs[primary]?.takeIf { it.hasFrame }?.let {
-            draw(primary, it, layout.primaryRect, layout.mirrorFront, turn)
+            draw(primary, it, layout.primaryRect, mirrorFront, turn)
         }
         if (layout.opacity <= 0f) return
         inputs[primary.other]?.takeIf { it.hasFrame }?.let {
@@ -324,7 +346,7 @@ internal class DualCameraRenderer(
                 primary.other,
                 it,
                 layout.secondaryRect,
-                layout.mirrorFront,
+                mirrorFront,
                 turn,
                 layout.cornerRadius,
                 layout.borderWidth,
@@ -442,6 +464,13 @@ internal class DualCameraRenderer(
         EGL14.eglSwapInterval(display, 0)
         previews[lens] = preview
         makeCurrent(idleSurface)
+    }
+
+    private fun clear(preview: EGLSurface) {
+        makeCurrent(preview)
+        GLES20.glClearColor(0f, 0f, 0f, 0f)
+        GLES20.glClear(GLES20.GL_COLOR_BUFFER_BIT)
+        EGL14.eglSwapBuffers(display, preview)
     }
 
     /** Flutter takes the preview's surface back when memory runs low, and brings a new one. */

@@ -239,6 +239,11 @@ data class LayoutMessage (
  */
 data class SessionConfig (
   val layout: LayoutMessage,
+  /**
+   * Whether the camera that is not [LayoutMessage.primary] delivers frames from
+   * the start, or sleeps until [DualCameraHostApi.setAwake].
+   */
+  val isSecondaryAwake: Boolean,
   val resolution: DualResolution,
   val codec: VideoCodec,
   val recordAudio: Boolean,
@@ -251,17 +256,19 @@ data class SessionConfig (
   companion object {
     fun fromList(pigeonVar_list: List<Any?>): SessionConfig {
       val layout = pigeonVar_list[0] as LayoutMessage
-      val resolution = pigeonVar_list[1] as DualResolution
-      val codec = pigeonVar_list[2] as VideoCodec
-      val recordAudio = pigeonVar_list[3] as Boolean
-      val maxDurationMs = pigeonVar_list[4] as Long
-      val reportStats = pigeonVar_list[5] as Boolean
-      return SessionConfig(layout, resolution, codec, recordAudio, maxDurationMs, reportStats)
+      val isSecondaryAwake = pigeonVar_list[1] as Boolean
+      val resolution = pigeonVar_list[2] as DualResolution
+      val codec = pigeonVar_list[3] as VideoCodec
+      val recordAudio = pigeonVar_list[4] as Boolean
+      val maxDurationMs = pigeonVar_list[5] as Long
+      val reportStats = pigeonVar_list[6] as Boolean
+      return SessionConfig(layout, isSecondaryAwake, resolution, codec, recordAudio, maxDurationMs, reportStats)
     }
   }
   fun toList(): List<Any?> {
     return listOf(
       layout,
+      isSecondaryAwake,
       resolution,
       codec,
       recordAudio,
@@ -492,10 +499,15 @@ interface DualCameraHostApi {
   /** Checks the device without opening a camera. */
   fun probeSupport(callback: (Result<CameraCapabilities>) -> Unit)
   /**
-   * Opens both cameras. Completes once both deliver frames, and closes cameras
-   * that were still open.
+   * Opens the cameras. Completes once those that are awake deliver frames, and
+   * closes cameras that were still open.
    */
   fun initialize(config: SessionConfig, callback: (Result<SessionInfo>) -> Unit)
+  /**
+   * Wakes a camera, or puts it to sleep, without a gap in the frames of the
+   * other one. Completes once it delivers frames, or no longer does.
+   */
+  fun setAwake(sessionId: Long, lens: CameraLens, isAwake: Boolean, callback: (Result<Unit>) -> Unit)
   fun setLayout(sessionId: Long, layout: LayoutMessage, callback: (Result<Unit>) -> Unit)
   fun setZoom(sessionId: Long, lens: CameraLens, zoom: Double, callback: (Result<Unit>) -> Unit)
   /**
@@ -505,8 +517,11 @@ interface DualCameraHostApi {
   fun setFocusPoint(sessionId: Long, lens: CameraLens, x: Double, y: Double, callback: (Result<Unit>) -> Unit)
   /** Turns the back camera's torch on or off. */
   fun setTorchEnabled(sessionId: Long, isEnabled: Boolean, callback: (Result<Unit>) -> Unit)
-  /** Returns the path of a JPEG laid out like the preview. */
-  fun takePhoto(sessionId: Long, callback: (Result<String>) -> Unit)
+  /**
+   * Returns the path of a JPEG laid out like the preview. [mirrorFront] stands
+   * in for [LayoutMessage.mirrorFront] in it.
+   */
+  fun takePhoto(sessionId: Long, mirrorFront: Boolean, callback: (Result<String>) -> Unit)
   fun startRecording(sessionId: Long, callback: (Result<Unit>) -> Unit)
   /** Returns the path of the finished .mp4. */
   fun stopRecording(sessionId: Long, callback: (Result<String>) -> Unit)
@@ -552,6 +567,27 @@ interface DualCameraHostApi {
               } else {
                 val data = result.getOrNull()
                 reply.reply(wrapResult(data))
+              }
+            }
+          }
+        } else {
+          channel.setMessageHandler(null)
+        }
+      }
+      run {
+        val channel = BasicMessageChannel<Any?>(binaryMessenger, "dev.flutter.pigeon.dual_cameras_platform_interface.DualCameraHostApi.setAwake$separatedMessageChannelSuffix", codec)
+        if (api != null) {
+          channel.setMessageHandler { message, reply ->
+            val args = message as List<Any?>
+            val sessionIdArg = args[0] as Long
+            val lensArg = args[1] as CameraLens
+            val isAwakeArg = args[2] as Boolean
+            api.setAwake(sessionIdArg, lensArg, isAwakeArg) { result: Result<Unit> ->
+              val error = result.exceptionOrNull()
+              if (error != null) {
+                reply.reply(wrapError(error))
+              } else {
+                reply.reply(wrapResult(null))
               }
             }
           }
@@ -648,7 +684,8 @@ interface DualCameraHostApi {
           channel.setMessageHandler { message, reply ->
             val args = message as List<Any?>
             val sessionIdArg = args[0] as Long
-            api.takePhoto(sessionIdArg) { result: Result<String> ->
+            val mirrorFrontArg = args[1] as Boolean
+            api.takePhoto(sessionIdArg, mirrorFrontArg) { result: Result<String> ->
               val error = result.exceptionOrNull()
               if (error != null) {
                 reply.reply(wrapError(error))

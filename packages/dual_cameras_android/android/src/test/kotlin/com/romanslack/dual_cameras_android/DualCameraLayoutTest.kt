@@ -101,6 +101,29 @@ class DualCameraLayoutTest {
     }
 
     @Test
+    fun `a clip goes on with the next frame when the camera that set its pace sleeps`() {
+        val pacer = FramePacer()
+        assertFalse(pacer.isDue(CameraLens.FRONT, primary = CameraLens.BACK))
+        assertTrue(pacer.isDue(CameraLens.BACK, primary = CameraLens.FRONT))
+
+        pacer.forget(CameraLens.BACK)
+
+        assertTrue(pacer.isDue(CameraLens.FRONT, primary = CameraLens.FRONT))
+        assertTrue(pacer.isDue(CameraLens.FRONT, primary = CameraLens.FRONT))
+    }
+
+    @Test
+    fun `a clip keeps its pace when the other camera sleeps and wakes`() {
+        val pacer = FramePacer()
+        assertTrue(pacer.isDue(CameraLens.BACK, primary = CameraLens.BACK))
+
+        pacer.forget(CameraLens.FRONT)
+
+        assertFalse(pacer.isDue(CameraLens.FRONT, primary = CameraLens.FRONT))
+        assertTrue(pacer.isDue(CameraLens.BACK, primary = CameraLens.FRONT))
+    }
+
+    @Test
     fun `a camera at half the pace hands over to the other one`() {
         val pacer = FramePacer()
         // The front camera sends 15 frames a second, the back one 30.

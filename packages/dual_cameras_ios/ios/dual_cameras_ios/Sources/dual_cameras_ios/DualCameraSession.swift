@@ -49,6 +49,11 @@ final class DualCameraSession: NSObject {
   private var recorder: DualCameraRecorder?
   private var pacer = FramePacer()
   private var meter = FrameMeter()
+  private var awakeLenses: Set<CameraLens>
+
+  /// The cameras that wake but have no picture yet, with what to call then.
+  private var wakings:
+    [CameraLens: (onDone: [(Result<Void, Error>) -> Void], timeout: DispatchWorkItem)] = [:]
   private var hasStarted = false
 
   init(
@@ -62,13 +67,15 @@ final class DualCameraSession: NSObject {
     self.registry = registry
     self.listener = listener
     layout = config.layout
+    awakeLenses = config.isSecondaryAwake ? [.back, .front] : [config.layout.primary]
     isFrontMirrored = config.layout.mirrorFront
     let cameras = devices.mapValues { LensCamera($0, queue: cameraQueue) }
     self.cameras = cameras
     textureIds = cameras.mapValues { registry.register($0.texture) }
   }
 
-  /// Opens both cameras and calls `onOpened` once both deliver pictures, or with what failed.
+  /// Opens both cameras and calls `onOpened` once those that are awake deliver pictures, or with
+  /// what failed.
   func open(_ onOpened: @escaping (Result<SessionInfo, Error>) -> Void) {
     self.onOpened = onOpened
     observe()
@@ -105,11 +112,13 @@ final class DualCameraSession: NSObject {
         try camera.connect(to: session, isMirrored: lens == .front && isFrontMirrored)
         camera.output.setSampleBufferDelegate(self, queue: frameQueue)
       }
+      // Chosen for both, so the other one can wake at any time.
       try chooseFormats()
     } catch {
       session.commitConfiguration()
       throw error
     }
+    if !config.isSecondaryAwake { cameras[config.layout.primary.other]?.startAsleep() }
     session.commitConfiguration()
     session.startRunning()
   }
@@ -182,6 +191,54 @@ final class DualCameraSession: NSObject {
     }
   }
 
+  /// Wakes a camera or puts it to sleep, and calls `onDone` once it delivers pictures, or no
+  /// longer does.
+  func setAwake(
+    _ lens: CameraLens, _ isAwake: Bool, _ onDone: @escaping (Result<Void, Error>) -> Void
+  ) {
+    frameQueue.async {
+      if self.awakeLenses.contains(lens) == isAwake && self.wakings[lens] == nil {
+        return self.onMain { onDone(.success(())) }
+      }
+      isAwake ? self.wake(lens, onDone) : self.putToSleep(lens, onDone)
+    }
+  }
+
+  private func wake(_ lens: CameraLens, _ onDone: @escaping (Result<Void, Error>) -> Void) {
+    if wakings[lens] != nil {
+      wakings[lens]?.onDone.append(onDone)
+      return
+    }
+    let timeout = DispatchWorkItem { [weak self] in
+      self?.finishWaking(lens, .failure(cameraError("The camera did not start")))
+      self?.putToSleep(lens) { _ in }
+    }
+    wakings[lens] = ([onDone], timeout)
+    awakeLenses.insert(lens)
+    cameraQueue.async { self.cameras[lens]?.setAwake(true) }
+    frameQueue.asyncAfter(deadline: .now() + Self.openTimeout, execute: timeout)
+  }
+
+  private func putToSleep(_ lens: CameraLens, _ onDone: @escaping (Result<Void, Error>) -> Void) {
+    finishWaking(lens, .failure(cameraError("The camera went back to sleep")))
+    awakeLenses.remove(lens)
+    // Its last picture must not show again when it wakes.
+    pictures[lens] = nil
+    // The clip goes on with the next picture of the other camera.
+    pacer = FramePacer()
+    cameraQueue.async {
+      self.cameras[lens]?.setAwake(false)
+      self.onMain { onDone(.success(())) }
+    }
+  }
+
+  /// Tells who woke `lens` how it went.
+  private func finishWaking(_ lens: CameraLens, _ result: Result<Void, Error>) {
+    guard let (onDone, timeout) = wakings.removeValue(forKey: lens) else { return }
+    timeout.cancel()
+    onMain { onDone.forEach { $0(result) } }
+  }
+
   func setLayout(_ layout: LayoutMessage) {
     if layout.mirrorFront != isFrontMirrored {
       isFrontMirrored = layout.mirrorFront
@@ -202,9 +259,11 @@ final class DualCameraSession: NSObject {
   }
 
   /// Saves the current picture and calls `onSaved` with the file's path.
-  func takePhoto(_ onSaved: @escaping (Result<String, Error>) -> Void) {
+  func takePhoto(mirrorFront: Bool, _ onSaved: @escaping (Result<String, Error>) -> Void) {
     frameQueue.async {
-      let photo = Result { try self.drawPicture() }
+      let photo = Result {
+        try self.drawPicture(turnsFrontAround: mirrorFront != self.layout.mirrorFront)
+      }
       // Saving takes too long for the queue of the pictures.
       DispatchQueue.global(qos: .userInitiated).async {
         let path = Result { try Self.save(photo.get()) }
@@ -282,6 +341,9 @@ final class DualCameraSession: NSObject {
       self.frameQueue.async {
         self.recorder?.discard()
         self.recorder = nil
+        for lens in self.cameras.keys {
+          self.finishWaking(lens, .failure(cameraError("The cameras were closed")))
+        }
         self.pictures = [:]
         self.renderer = nil
         DispatchQueue.main.async(execute: onClosed)
@@ -328,7 +390,8 @@ extension DualCameraSession: AVCaptureVideoDataOutputSampleBufferDelegate,
       return
     }
     guard let picture = CMSampleBufferGetImageBuffer(sample),
-      let (lens, camera) = cameras.first(where: { $0.value.output === output })
+      let (lens, camera) = cameras.first(where: { $0.value.output === output }),
+      awakeLenses.contains(lens)
     else { return }
     let start = CACurrentMediaTime()
     pictures[lens] = picture
@@ -345,7 +408,8 @@ extension DualCameraSession: AVCaptureVideoDataOutputSampleBufferDelegate,
         onMain { self.listener?.onStats(sessionId: self.id, stats) }
       }
     }
-    if !hasStarted && pictures.count == cameras.count {
+    finishWaking(lens, .success(()))
+    if !hasStarted && pictures.count == awakeLenses.count {
       hasStarted = true
       onMain {
         self.finishOpening(
@@ -368,10 +432,10 @@ extension DualCameraSession: AVCaptureVideoDataOutputSampleBufferDelegate,
     }
   }
 
-  private func drawPicture() throws -> CVPixelBuffer {
+  private func drawPicture(turnsFrontAround: Bool = false) throws -> CVPixelBuffer {
     guard let renderer = renderer, !pictures.isEmpty else {
       throw cameraError("The cameras are closed")
     }
-    return try renderer.draw(layout, pictures)
+    return try renderer.draw(layout, pictures, turnsFrontAround: turnsFrontAround)
   }
 }
